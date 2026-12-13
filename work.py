@@ -202,7 +202,9 @@ def cmd_spsa(o):
 
 
 def cmd_match(o):
-    rng = random.Random(7919 * (o.seed + 1)); t0 = time.time()
+    if "|" in o.a:                      # "갑|을" = 씨앗 짝수는 갑, 홀수는 을 (같은 기계 종류에서 반씩 비교)
+        o.a = o.a.split("|")[o.seed % 2]
+    rng = random.Random(7919 * (o.seed // 2 + 1)); t0 = time.time()   # 짝·홀 기계는 같은 시작 판들
     jobs = [(o.a, o.b, rng.randrange(1 << 30), rng.choice((0, 0, 1, 2)), o.nodes, o.sec) for _ in range(o.pairs)]
     with Pool(os.cpu_count() or 4) as pool:
         res = list(pool.imap_unordered(pair_job, jobs))
