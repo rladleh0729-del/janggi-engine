@@ -1,0 +1,216 @@
+"""어디서나 도는 장기 엔진 CPU 작업 (2026-12-13) — GitHub Actions·Kaggle·Colab 공통
+  python work.py spsa  --seed K --minutes 330 [--init theta_init.json] [--r 0.01] [--nodes 60000]
+  python work.py match --seed K --a default|theta.json --b fsf|default|theta.json --pairs 32 --sec 0.3
+결과 → out/ (spsa: theta_K.json, match: match_K.json). 같은 일을 씨앗만 바꿔 여러 곳에 걸고 합친다.
+"""
+import argparse
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from multiprocessing import Pool
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import janggi_rules as J  # noqa: E402
+
+LIB = os.environ.get("JG_LIB", os.path.join(HERE, "libjg.so"))
+NET = os.path.join(HERE, "nets", "y1.bin")
+FSF = os.environ.get("JG_FSF", os.path.join(HERE, "fsf"))
+FSF_NET = os.path.join(HERE, "nets", "janggi-9991472750de.nnue")
+# (번호, 이름, 기본, 최소, 최대, c=흔드는 폭) — engine/jgeng_mt.c 의 TV(번호, 기본)
+P = [(0, "RFP_imp", 70, 30, 150, 10), (1, "RFP", 90, 40, 180, 12), (2, "RFP_depth", 8, 4, 12, 1),
+     (3, "RAZ_base", 300, 100, 600, 40), (4, "RAZ_quad", 150, 50, 300, 20), (5, "NMP_base", 2, 1, 4, 1),
+     (6, "NMP_div", 4, 2, 6, 1), (7, "PC", 200, 80, 400, 25), (8, "SING", 2, 1, 4, 1),
+     (9, "SEE_cap", 100, 40, 200, 12), (10, "SEE_quiet", 30, 10, 60, 5), (11, "LMP_base", 3, 1, 8, 1),
+     (12, "FUT", 120, 60, 250, 15), (13, "HP", 150, 50, 400, 25), (14, "LMR_pct", 100, 60, 150, 8),
+     (15, "ASP", 40, 15, 80, 6), (16, "LMP_depth", 4, 2, 7, 1), (17, "FUT_depth", 3, 2, 6, 1)]
+DEFAULT = [p[2] for p in P]
+SETUPS = [("n", "b", "b", "n"), ("b", "n", "n", "b"), ("n", "b", "n", "b"), ("b", "n", "b", "n")]
+_E = {}
+
+
+class Ours:
+    def __init__(self, key, theta):
+        import cjang
+        if key not in _E:
+            p = os.path.join(tempfile.gettempdir(), f"jg_{key}_{os.getpid()}" + os.path.splitext(LIB)[1]); shutil.copy(LIB, p)   # 따로 읽어 전역(치환표·숫자) 안 섞이게
+            _E[key] = cjang.Engine(threads=1, nn_path=NET, dll_path=p)
+        self.e = _E[key]
+        for i, v in enumerate(theta):
+            self.e.d.jn_tune(i, int(v))
+
+    def new_game(self):
+        self.e.TK[:] = 0
+
+    def move(self, board, side, hist, start, moves, nodes, sec):
+        r = self.e.search(board, side, sec or 1.0, nodes=nodes if not sec else None, threads=1, history=hist)
+        return r["best"], r["score"]
+
+    def close(self):
+        pass
+
+
+class Fsf:
+    def __init__(self):
+        self.p = subprocess.Popen([FSF], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.send("uci"); self.until("uciok")
+        for o in ("UCI_Variant value janggicasual", "Threads value 1", "Hash value 64", f"EvalFile value {FSF_NET}"):
+            self.send("setoption name " + o)
+        self.send("isready"); self.until("readyok")
+
+    def send(self, s):
+        self.p.stdin.write(s + "\n"); self.p.stdin.flush()
+
+    def until(self, t):
+        out = []
+        while True:
+            l = self.p.stdout.readline()
+            if not l: raise RuntimeError("fsf 꺼짐")
+            out.append(l.strip())
+            if l.startswith(t): return out
+
+    def new_game(self):
+        self.send("ucinewgame")
+
+    def move(self, board, side, hist, start, moves, nodes, sec):
+        self.send(f"position fen {start}" + (" moves " + " ".join(moves) if moves else ""))
+        self.send(f"go movetime {int(sec * 1000)}" if sec else f"go nodes {nodes}")
+        out = self.until("bestmove"); sc = 0
+        for l in reversed(out):
+            t = l.split()
+            if l.startswith("info") and "score" in t:
+                i = t.index("score")
+                sc = int(t[i + 2]) if t[i + 1] == "cp" else (30000 if int(t[i + 2]) > 0 else -30000)
+                break
+        try:
+            return J.parse_move(out[-1].split()[1]), sc
+        except Exception:  # noqa
+            return None, sc
+
+    def close(self):
+        try: self.send("quit")
+        except Exception: pass  # noqa
+
+
+def opening(rng, plies):
+    row = lambda s, up: (lambda r: r.upper() if up else r)("".join(["r", s[0], s[1], "a", "1", "a", s[2], s[3], "r"]))
+    start = f"{row(rng.choice(SETUPS), False)}/4k4/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/4K4/{row(rng.choice(SETUPS), True)} w - - 0 1"
+    b, s, _ = J.parse_fen(start); first = []
+    for _ in range(plies):
+        lm = J.legal_moves(b, s)
+        if not lm: break
+        m = rng.choice(lm); first.append(m); b = J.apply_move(b, *m); s = "b" if s == "w" else "w"
+    return start, first
+
+
+def play(pw, pb, start, first, nodes, sec):
+    """한 판 → 초(w) 점수 1 / 0.5 / 0"""
+    board, side, _ = J.parse_fen(start); moves = []; seen = {}; hist = []; streak = 0
+    for p in (pw, pb): p.new_game()
+    for m in first:
+        board = J.apply_move(board, *m); side = "b" if side == "w" else "w"; moves.append(J.move_str(*m))
+    for _ in range(200):
+        k = J.to_fen(board, side).split(" - ")[0]; seen[k] = seen.get(k, 0) + 1; hist.append((board, side))
+        if seen[k] >= 3:
+            if J.in_check(board, side == "w"): return 1.0 if side == "w" else 0.0   # 연속 장군 반복 = 장군 친 쪽 반칙패
+            return 0.5
+        legal = J.legal_moves(board, side)
+        if not legal: return 0.0 if side == "w" else 1.0
+        mv, sc = (pw if side == "w" else pb).move(board, side, hist, start, moves, nodes, sec)
+        streak = streak + 1 if abs(sc) >= 1500 else 0
+        if streak >= 4:                                   # 양쪽이 번갈아 4번 연속 크게 기운 판 = 끝난 판
+            return (1.0 if sc > 0 else 0.0) if side == "w" else (0.0 if sc > 0 else 1.0)
+        if mv not in legal:
+            mv = legal[0]
+        board = J.apply_move(board, *mv); side = "b" if side == "w" else "w"; moves.append(J.move_str(*mv))
+    return 0.5
+
+
+def mk(spec, key):
+    if spec == "fsf": return Fsf()
+    th = DEFAULT if spec == "default" else [int(round(x)) for x in (json.load(open(spec))["theta"] if isinstance(spec, str) else spec)]
+    return Ours(key, th)
+
+
+def pair_job(a):
+    """같은 시작 판에서 선후 바꿔 두 판 → A 점수(0~2)"""
+    sa, sb, seed, plies, nodes, sec = a
+    rng = random.Random(seed); start, first = opening(rng, plies)
+    A, B = mk(sa, "a"), mk(sb, "b")
+    try:
+        x = play(A, B, start, first, nodes, sec)          # A 가 초
+        y = 1.0 - play(B, A, start, first, nodes, sec)    # A 가 한
+    finally:
+        for p in (A, B):
+            if isinstance(p, Fsf): p.close()
+    return x + y
+
+
+def cmd_spsa(o):
+    th = [float(x) for x in (json.load(open(o.init))["theta"] if o.init else DEFAULT)]
+    lo = [p[3] for p in P]; hi = [p[4] for p in P]; c = [p[5] for p in P]
+    rng = random.Random(1000003 * (o.seed + 1)); t0 = time.time(); k = 0; tot = 0.0
+    clip = lambda i, x: min(max(x, lo[i]), hi[i])
+    rnd = lambda x: int(x + rng.random())
+    path = os.path.join(o.out, f"theta_{o.seed}.json")
+
+    def save(done):
+        json.dump({"pairs": k, "theta": th, "names": [p[1] for p in P], "default": DEFAULT, "seed": o.seed,
+                   "r": o.r, "nodes": o.nodes, "min": (time.time() - t0) / 60, "score": tot, "done": done},
+                  open(path, "w"))
+
+    def task():
+        dl = [rng.choice((-1, 1)) for _ in P]
+        tp = [clip(i, rnd(th[i] + c[i] * dl[i])) for i in range(len(P))]
+        tm = [clip(i, rnd(th[i] - c[i] * dl[i])) for i in range(len(P))]
+        return dl, (tp, tm, rng.randrange(1 << 30), rng.randint(2, 6), o.nodes, 0)
+
+    n = os.cpu_count() or 4
+    with Pool(n) as pool:
+        live = [task() for _ in range(n * 2)]
+        live = [(dl, pool.apply_async(pair_job, (a,))) for dl, a in live]
+        while live:
+            time.sleep(0.05); still = []
+            for dl, h in live:
+                if not h.ready(): still.append((dl, h)); continue
+                try:
+                    res = h.get() - 1.0          # θ+ 점수(0~2) − 1  → −1~+1
+                except Exception as ex:  # noqa
+                    print("오류", ex, flush=True); res = None
+                if res is not None:
+                    k += 1; tot += res
+                    for i in range(len(P)):
+                        th[i] = clip(i, th[i] + o.r * c[i] * 2 * res * dl[i])
+                    if k % 100 == 0:
+                        save(False); print(f"{k}쌍 {(time.time()-t0)/60:.1f}분", flush=True)
+                if time.time() - t0 < o.minutes * 60:
+                    dl2, a = task(); still.append((dl2, pool.apply_async(pair_job, (a,))))
+            live = still
+    save(True); print("끝", k, "쌍", flush=True)
+
+
+def cmd_match(o):
+    rng = random.Random(7919 * (o.seed + 1)); t0 = time.time()
+    jobs = [(o.a, o.b, rng.randrange(1 << 30), rng.choice((0, 0, 1, 2)), o.nodes, o.sec) for _ in range(o.pairs)]
+    with Pool(os.cpu_count() or 4) as pool:
+        res = list(pool.imap_unordered(pair_job, jobs))
+    json.dump({"a": o.a, "b": o.b, "pairs": o.pairs, "games": 2 * len(res), "score": sum(res), "res": res,
+               "sec": o.sec, "nodes": o.nodes, "seed": o.seed, "min": (time.time() - t0) / 60},
+              open(os.path.join(o.out, f"match_{o.seed}.json"), "w"))
+    print(f"A {sum(res)} / {2 * len(res)}", flush=True)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode"); ap.add_argument("--seed", type=int, default=0); ap.add_argument("--out", default="out")
+    ap.add_argument("--minutes", type=float, default=5); ap.add_argument("--init", default="")
+    ap.add_argument("--r", type=float, default=0.01); ap.add_argument("--nodes", type=int, default=60000)
+    ap.add_argument("--a", default="default"); ap.add_argument("--b", default="fsf")
+    ap.add_argument("--pairs", type=int, default=16); ap.add_argument("--sec", type=float, default=0.0)
+    o = ap.parse_args(); os.makedirs(o.out, exist_ok=True)
+    {"spsa": cmd_spsa, "match": cmd_match}[o.mode](o)

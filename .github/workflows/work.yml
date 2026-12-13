@@ -1,0 +1,40 @@
+name: work
+# 장기 엔진 CPU 작업(시험 대국·탐색 숫자 조율)을 여러 대에 나눠 동시에 돌림. 결과는 out-<번호> 산출물.
+on:
+  workflow_dispatch:
+    inputs:
+      mode: {description: "spsa 또는 match", default: "spsa"}
+      args: {description: "work.py 인수", default: "--minutes 5 --init theta_init.json"}
+      shards: {description: "동시에 돌릴 대수(최대 20)", default: "20"}
+      fsf: {description: "스톡피시 빌드(yes/no)", default: "no"}
+      timeout: {description: "한 대 최대 분", default: "350"}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: {list: "${{ steps.m.outputs.list }}"}
+    steps:
+      - id: m
+        run: echo "list=$(python3 -c 'import json;print(json.dumps(list(range(${{ inputs.shards }}))))')" >> "$GITHUB_OUTPUT"
+  run:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: {k: "${{ fromJson(needs.plan.outputs.list) }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install numpy && nproc && grep -o -m1 'avx2' /proc/cpuinfo || true
+      - name: 엔진 빌드
+        run: gcc -O3 -march=native -shared -fPIC -o libjg.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNT_MAX=16
+      - name: 스톡피시 빌드
+        if: inputs.fsf == 'yes'
+        run: |
+          git clone --depth 1 https://github.com/fairy-stockfish/Fairy-Stockfish fs
+          make -C fs/src -j4 build ARCH=x86-64-avx2 largeboards=yes > /dev/null
+          cp fs/src/stockfish fsf
+      - name: 작업
+        run: timeout $(( ${{ inputs.timeout }} * 60 )) python work.py ${{ inputs.mode }} --seed ${{ matrix.k }} ${{ inputs.args }} --out out || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "out-${{ matrix.k }}", path: out, retention-days: 14}
