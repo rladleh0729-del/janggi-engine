@@ -30,6 +30,7 @@ P = [(0, "RFP_imp", 70, 30, 150, 10), (1, "RFP", 90, 40, 180, 12), (2, "RFP_dept
      (12, "FUT", 120, 60, 250, 15), (13, "HP", 150, 50, 400, 25), (14, "LMR_pct", 100, 60, 150, 8),
      (15, "ASP", 40, 15, 80, 6), (16, "LMP_depth", 4, 2, 7, 1), (17, "FUT_depth", 3, 2, 6, 1)]
 DEFAULT = [p[2] for p in P]
+ADJ_WIN, ADJ_DRAW = int(os.environ.get("JG_ADJ_WIN", 700)), int(os.environ.get("JG_ADJ_DRAW", 25))
 SETUPS = [("n", "b", "b", "n"), ("b", "n", "n", "b"), ("n", "b", "n", "b"), ("b", "n", "b", "n")]
 _E = {}
 
@@ -110,7 +111,7 @@ def opening(rng, plies):
 
 def play(pw, pb, start, first, nodes, sec):
     """한 판 → 초(w) 점수 1 / 0.5 / 0"""
-    board, side, _ = J.parse_fen(start); moves = []; seen = {}; hist = []; streak = 0
+    board, side, _ = J.parse_fen(start); moves = []; seen = {}; hist = []; win_st = 0; draw_st = 0; last = 0
     for p in (pw, pb): p.new_game()
     for m in first:
         board = J.apply_move(board, *m); side = "b" if side == "w" else "w"; moves.append(J.move_str(*m))
@@ -122,9 +123,15 @@ def play(pw, pb, start, first, nodes, sec):
         legal = J.legal_moves(board, side)
         if not legal: return 0.0 if side == "w" else 1.0
         mv, sc = (pw if side == "w" else pb).move(board, side, hist, start, moves, nodes, sec)
-        streak = streak + 1 if abs(sc) >= 1500 else 0
-        if streak >= 4:                                   # 양쪽이 번갈아 4번 연속 크게 기운 판 = 끝난 판
-            return (1.0 if sc > 0 else 0.0) if side == "w" else (0.0 if sc > 0 else 1.0)
+        ws = sc if side == "w" else -sc                   # 초 쪽 기준 점수
+        # 일찍 끝내기(시간 절약): 두 엔진이 번갈아 6수 내내 한쪽으로 700점+ → 그쪽 승 / 80수 뒤 16수 내내 ±25 안 → 비김
+        win_st = win_st + 1 if abs(ws) >= ADJ_WIN and (win_st == 0 or (ws > 0) == (last > 0)) else (1 if abs(ws) >= ADJ_WIN else 0)
+        last = ws
+        if win_st >= 6:
+            return 1.0 if ws > 0 else 0.0
+        draw_st = draw_st + 1 if abs(ws) <= ADJ_DRAW else 0
+        if len(moves) >= 80 and draw_st >= 16:
+            return 0.5
         if mv not in legal:
             mv = legal[0]
         board = J.apply_move(board, *mv); side = "b" if side == "w" else "w"; moves.append(J.move_str(*mv))
