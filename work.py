@@ -22,7 +22,6 @@ LIB = os.environ.get("JG_LIB", os.path.join(HERE, "libjg.so"))
 NET = os.path.join(HERE, "nets", "y1.bin")
 FSF = os.environ.get("JG_FSF", os.path.join(HERE, "fsf"))
 FSF_NET = os.path.join(HERE, "nets", "janggi-9991472750de.nnue")
-SPSA_NET = None   # spsa --net 으로 바꿈
 # (번호, 이름, 기본, 최소, 최대, c=흔드는 폭) — engine/jgeng_mt.c 의 TV(번호, 기본)
 P = [(0, "RFP_imp", 70, 30, 150, 10), (1, "RFP", 90, 40, 180, 12), (2, "RFP_depth", 8, 4, 12, 1),
      (3, "RAZ_base", 300, 100, 600, 40), (4, "RAZ_quad", 150, 50, 300, 20), (5, "NMP_base", 2, 1, 4, 1),
@@ -147,7 +146,7 @@ def mk(spec, key):
     if isinstance(spec, str) and "@" in spec:   # "theta.json@새신경망.bin" = 그 신경망으로 (nets/ 안)
         spec, net = spec.split("@")
     th = DEFAULT if spec == "default" else [int(round(x)) for x in (json.load(open(spec))["theta"] if isinstance(spec, str) else spec)]
-    return Ours(key, th, net or SPSA_NET)
+    return Ours(key, th, net or os.environ.get("JG_SPSA_NET") or None)
 
 
 def pair_job(a):
@@ -165,8 +164,7 @@ def pair_job(a):
 
 
 def cmd_spsa(o):
-    global SPSA_NET
-    SPSA_NET = o.net or None
+    os.environ["JG_SPSA_NET"] = o.net   # 일꾼 프로세스(fork·spawn 모두)에 넘어감
     th = [float(x) for x in (json.load(open(o.init))["theta"] if o.init else DEFAULT)]
     lo = [p[3] for p in P]; hi = [p[4] for p in P]; c = [p[5] for p in P]
     rng = random.Random(1000003 * (o.seed + 1)); t0 = time.time(); k = 0; tot = 0.0
