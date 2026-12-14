@@ -1078,6 +1078,12 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             acc_copy(ply);
         }
         int quiet = cap == 0, sc, ext = m == ttm ? sext : 0;
+        /* 적진 잡기 연장(2026-12-14, 우리 것): 차·포·마가 상대 진영 세 줄 안에서 잡으면 한 수 더 읽음
+           — 포는 다리가 없으면 못 돌아오고, 깊이 들어가 잡은 말이 갇히는지 끝까지 확인. 켜기 = TV(20,1) */
+        if (TV(20, 0) && !ext && cap != 0 && depth <= TV(21, 6) && ply < MAXPLY - 12) {
+            int ap = pc < 0 ? -pc : pc, row = b / 9;
+            if ((ap == 4 || ap == 5 || ap == 6) && (side == 1 ? row >= 7 : row <= 2)) ext = 1;
+        }
         PREVP[ply] = a != b ? pc : 0; PREVM[ply] = m;
         if (legal == 0) {
             sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext, -beta, -alpha, ply + 1, 1);
