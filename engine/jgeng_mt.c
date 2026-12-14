@@ -433,6 +433,19 @@ static inline int tick(void) {
 }
 
 static inline int pv(int p, int s) { return PV[p + 7][s]; }
+#ifndef F_CORR
+#define F_CORR 1
+#endif
+#if F_CORR
+/* 평가 보정 기록(2026-12-14): 같은 졸 모양에서 신경망 평가가 실제 탐색 결과와 얼마나 어긋났는지 쌓아 두고
+   정적 평가에 더함. 켜기 = TV(18,1). 값은 1/256 점 단위, 여러 일꾼이 같이 씀(조금 엉켜도 괜찮음) */
+static int CORRH[2][1 << 14];
+static inline uint64_t pawn_key(const int8_t *b) {
+    uint64_t k = 0;
+    for (int s = 0; s < 90; s++) { int p = b[s]; if (p == 7 || p == -7) k ^= Z[p + 7][s]; }
+    return k;
+}
+#endif
 
 /* ───────── 궁성 NNUE (PC fastjang_y 와 같은 식, float) ───────── */
 #ifndef NN_L1
@@ -846,8 +859,13 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #if P_KS
     if (!chk && ply > 0 && depth <= 8 && king_danger(board, side, ks) >= KS_T) { if (KS_MILD) kmild = 1; else weak = 1; }
 #endif
+    int rawev = NOSEV, cidx = -1;
     if (!chk && ply > 0) {
         sev = nn_eval_c(ply, side, key);
+        rawev = sev;
+#if F_CORR
+        if (TV(18, 0)) { cidx = (int)(pawn_key(board) & 16383); sev += CORRH[side == 1 ? 0 : 1][cidx] / 256; }
+#endif
         SEV[ply] = sev;
         improving = ply >= 2 && SEV[ply - 2] != NOSEV && sev > SEV[ply - 2];
 #if F_IMP
@@ -1149,6 +1167,15 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     }
     if (legal == 0) return excl ? alpha : -MATE + ply;
     if (excl) return best;
+#if F_CORR
+    if (cidx >= 0 && iabs(best) < MATE - 300 && (bestm < 0 || board[bestm % 90] == 0)
+        && !(best >= beta && best <= sev) && !(best <= old_alpha && best >= sev)) {
+        int *c = &CORRH[side == 1 ? 0 : 1][cidx];
+        int diff = (best - rawev) * 256, w = depth + 1 < 16 ? depth + 1 : 16;
+        int nv = (*c * (256 - w) + diff * w) / 256, lim = TV(19, 100) * 256;
+        *c = nv > lim ? lim : (nv < -lim ? -lim : nv);
+    }
+#endif
     int st = best;
     if (st > MATE - 300) st += ply;
     else if (st < -MATE + 300) st -= ply;
