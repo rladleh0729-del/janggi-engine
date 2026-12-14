@@ -22,6 +22,7 @@ LIB = os.environ.get("JG_LIB", os.path.join(HERE, "libjg.so"))
 NET = os.path.join(HERE, "nets", "y1.bin")
 FSF = os.environ.get("JG_FSF", os.path.join(HERE, "fsf"))
 FSF_NET = os.path.join(HERE, "nets", "janggi-9991472750de.nnue")
+SPSA_NET = None   # spsa --net 으로 바꿈
 # (번호, 이름, 기본, 최소, 최대, c=흔드는 폭) — engine/jgeng_mt.c 의 TV(번호, 기본)
 P = [(0, "RFP_imp", 70, 30, 150, 10), (1, "RFP", 90, 40, 180, 12), (2, "RFP_depth", 8, 4, 12, 1),
      (3, "RAZ_base", 300, 100, 600, 40), (4, "RAZ_quad", 150, 50, 300, 20), (5, "NMP_base", 2, 1, 4, 1),
@@ -36,11 +37,13 @@ _E = {}
 
 
 class Ours:
-    def __init__(self, key, theta):
+    def __init__(self, key, theta, net=None):
         import cjang
+        net = os.path.join(HERE, "nets", net) if net else NET
+        key = key + "|" + net
         if key not in _E:
             p = os.path.join(tempfile.gettempdir(), f"jg_{key}_{os.getpid()}" + os.path.splitext(LIB)[1]); shutil.copy(LIB, p)   # 따로 읽어 전역(치환표·숫자) 안 섞이게
-            _E[key] = cjang.Engine(threads=1, nn_path=NET, dll_path=p)
+            _E[key] = cjang.Engine(threads=1, nn_path=net, dll_path=p)
         self.e = _E[key]
         for i, v in enumerate(theta):
             self.e.d.jn_tune(i, int(v))
@@ -140,8 +143,11 @@ def play(pw, pb, start, first, nodes, sec):
 
 def mk(spec, key):
     if spec == "fsf": return Fsf()
+    net = None
+    if isinstance(spec, str) and "@" in spec:   # "theta.json@새신경망.bin" = 그 신경망으로 (nets/ 안)
+        spec, net = spec.split("@")
     th = DEFAULT if spec == "default" else [int(round(x)) for x in (json.load(open(spec))["theta"] if isinstance(spec, str) else spec)]
-    return Ours(key, th)
+    return Ours(key, th, net or SPSA_NET)
 
 
 def pair_job(a):
@@ -159,6 +165,8 @@ def pair_job(a):
 
 
 def cmd_spsa(o):
+    global SPSA_NET
+    SPSA_NET = o.net or None
     th = [float(x) for x in (json.load(open(o.init))["theta"] if o.init else DEFAULT)]
     lo = [p[3] for p in P]; hi = [p[4] for p in P]; c = [p[5] for p in P]
     rng = random.Random(1000003 * (o.seed + 1)); t0 = time.time(); k = 0; tot = 0.0
@@ -224,5 +232,6 @@ if __name__ == "__main__":
     ap.add_argument("--r", type=float, default=0.01); ap.add_argument("--nodes", type=int, default=60000)
     ap.add_argument("--a", default="default"); ap.add_argument("--b", default="fsf")
     ap.add_argument("--pairs", type=int, default=16); ap.add_argument("--sec", type=float, default=0.0)
+    ap.add_argument("--net", default="")
     o = ap.parse_args(); os.makedirs(o.out, exist_ok=True)
     {"spsa": cmd_spsa, "match": cmd_match}[o.mode](o)
