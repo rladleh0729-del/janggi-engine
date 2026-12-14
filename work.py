@@ -40,7 +40,7 @@ class Ours:
     def __init__(self, key, theta, net=None):
         import cjang
         net = os.path.join(HERE, "nets", net) if net else NET
-        key = key + "|" + net
+        key = key + "_" + os.path.splitext(os.path.basename(net))[0]
         if key not in _E:
             p = os.path.join(tempfile.gettempdir(), f"jg_{key}_{os.getpid()}" + os.path.splitext(LIB)[1]); shutil.copy(LIB, p)   # 따로 읽어 전역(치환표·숫자) 안 섞이게
             _E[key] = cjang.Engine(threads=1, nn_path=net, dll_path=p)
