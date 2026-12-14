@@ -206,11 +206,14 @@ def cmd_match(o):
         o.a = o.a.split("|")[o.seed % 2]
     rng = random.Random(7919 * (o.seed // 2 + 1)); t0 = time.time()   # 짝·홀 기계는 같은 시작 판들
     jobs = [(o.a, o.b, rng.randrange(1 << 30), rng.choice((0, 0, 1, 2)), o.nodes, o.sec) for _ in range(o.pairs)]
+    res = []
+    def save():                         # 한 쌍 끝날 때마다 저장 (시간 다 돼 끊겨도 결과 남음)
+        json.dump({"a": o.a, "b": o.b, "pairs": o.pairs, "games": 2 * len(res), "score": sum(res), "res": res,
+                   "sec": o.sec, "nodes": o.nodes, "seed": o.seed, "min": (time.time() - t0) / 60},
+                  open(os.path.join(o.out, f"match_{o.seed}.json"), "w"))
     with Pool(os.cpu_count() or 4) as pool:
-        res = list(pool.imap_unordered(pair_job, jobs))
-    json.dump({"a": o.a, "b": o.b, "pairs": o.pairs, "games": 2 * len(res), "score": sum(res), "res": res,
-               "sec": o.sec, "nodes": o.nodes, "seed": o.seed, "min": (time.time() - t0) / 60},
-              open(os.path.join(o.out, f"match_{o.seed}.json"), "w"))
+        for r in pool.imap(pair_job, jobs):
+            res.append(r); save()
     print(f"A {sum(res)} / {2 * len(res)}", flush=True)
 
 
