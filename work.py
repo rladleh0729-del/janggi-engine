@@ -36,12 +36,13 @@ _E = {}
 
 
 class Ours:
-    def __init__(self, key, theta, net=None):
+    def __init__(self, key, theta, net=None, size=""):
         import cjang
         net = os.path.join(HERE, "nets", net) if net else NET
-        key = key + "_" + os.path.splitext(os.path.basename(net))[0]
+        lib = LIB.replace("libjg", "libjg" + size) if size else LIB     # 큰 신경망은 따로 빌드한 libjg256.so
+        key = key + "_" + os.path.splitext(os.path.basename(net))[0] + size
         if key not in _E:
-            p = os.path.join(tempfile.gettempdir(), f"jg_{key}_{os.getpid()}" + os.path.splitext(LIB)[1]); shutil.copy(LIB, p)   # 따로 읽어 전역(치환표·숫자) 안 섞이게
+            p = os.path.join(tempfile.gettempdir(), f"jg_{key}_{os.getpid()}" + os.path.splitext(LIB)[1]); shutil.copy(lib, p)   # 따로 읽어 전역(치환표·숫자) 안 섞이게
             _E[key] = cjang.Engine(threads=1, nn_path=net, dll_path=p)
         self.e = _E[key]
         for i, v in enumerate(theta):
@@ -142,11 +143,11 @@ def play(pw, pb, start, first, nodes, sec):
 
 def mk(spec, key):
     if spec == "fsf": return Fsf()
-    net = None
-    if isinstance(spec, str) and "@" in spec:   # "theta.json@새신경망.bin" = 그 신경망으로 (nets/ 안)
-        spec, net = spec.split("@")
+    net, size = None, ""
+    if isinstance(spec, str) and "@" in spec:   # "theta.json@새신경망.bin[@256]" = 그 신경망(nets/ 안), 256 = 큰 신경망 빌드
+        parts = spec.split("@"); spec, net = parts[0], parts[1]; size = parts[2] if len(parts) > 2 else ""
     th = DEFAULT if spec == "default" else [int(round(x)) for x in (json.load(open(spec))["theta"] if isinstance(spec, str) else spec)]
-    return Ours(key, th, net or os.environ.get("JG_SPSA_NET") or None)
+    return Ours(key, th, net or os.environ.get("JG_SPSA_NET") or None, size)
 
 
 def pair_job(a):
