@@ -1292,7 +1292,7 @@ void jg_search(const int8_t *board, int side, int ms, int nodes, const int32_t *
         if (CNT[3] >= 0) { best = (int)CNT[3]; score = sc; done = d; }
         el = now_s() - t0;
         if (iabs(score) > MATE - 300) break;
-        if (!T->helper && nodes <= 0 && el > secs * 0.5) break;
+        if (!T->helper && nodes <= 0 && el > secs * TV(22, 50) / 100.0) break;   /* 다음 깊이를 시작할지: 쓴 시간이 이 % 넘으면 멈춤 (2026-12-16) */
     }
     double el = now_s() - t0;
     if (!T->helper && el > 0.05) NPS = 0.5 * NPS + 0.5 * own / el;
