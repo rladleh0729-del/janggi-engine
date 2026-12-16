@@ -16,7 +16,12 @@
 int TUNE[32], TUNE_SET[32];
 #define TV(i, d) (TUNE_SET[i] ? TUNE[i] : (d))
 #else
+#ifdef TUNED   /* 2026-12-14 GitHub SPSA 4만 쌍 조율값(theta_avg) — 최신 FSF 상대 8.3%→10.3% */
+static const int TUNED_V[32] = {64, 99, 8, 301, 152, 3, 4, 211, 3, 114, 31, 3, 118, 139, 99, 18, 5, 3, 0, 100, 0, 6, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+#define TV(i, d) (TUNED_V[i])
+#else
 #define TV(i, d) (d)
+#endif
 #endif
 #define MAXMV 192
 #ifndef TT_BITS
@@ -60,7 +65,8 @@ struct TS {
     int WOUT_[8];
     int WMOVES_[MAXMV];
     int32_t WPRIOR_[8100];
-    int EXCL_[MAXPLY + 2];   /* 싱귤러 시험 중 빼는 수(0=없음, 수+1) */
+    int EXCL_[MAXPLY + 2];
+    int CUTN_[MAXPLY + 2];   /* 컷 노드 표시(2026-12-16 실험) */   /* 싱귤러 시험 중 빼는 수(0=없음, 수+1) */
 };
 static struct TS TPOOL[NT_MAX];
 static __thread struct TS *T;
@@ -167,10 +173,15 @@ static int DONE_GEN = 0;      /* 같이 씀: 본 일꾼이 끝낸 판 번호 */
 #define CMV (T->CMV_)
 #define CAPH (T->CAPH_)
 #define EXCL (T->EXCL_)
+#define CUTN (T->CUTN_)
 static inline void hgrav16(int16_t *v, int bonus) {
     int x = *v, ab = bonus < 0 ? -bonus : bonus;
     x += bonus - x * ab / 16384;
     *v = (int16_t)(x > 16000 ? 16000 : (x < -16000 ? -16000 : x));
+}
+static inline void hgrav64(int64_t *v, int bonus) {
+    int ab = bonus < 0 ? -bonus : bonus;
+    *v += bonus - *v * ab / 16384;
 }
 static inline void hgrav(int *v, int bonus) {
     int ab = bonus < 0 ? -bonus : bonus;
@@ -831,7 +842,8 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         if (ply > 0 && CK[ply - 1]) return -10000;
         return 0;
     }
-    if (chk && ply < MAXPLY - 10) depth++;
+    if (chk && ply < MAXPLY - 10 && !TV(23, 0)) depth++;
+    int cutn = CUTN[ply];
     if (depth <= 0 || ply >= MAXPLY - 4) return qsearch(board, ks, side, key, ev, alpha, beta, ply);
     uint64_t idx = key & TT_MASK;
     uint64_t data = TD[idx];
@@ -901,6 +913,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         if ((weak || kmild) && r > 2) r--;
         acc_copy(ply);
         PREVP[ply] = 0; PREVM[ply] = -1;
+        CUTN[ply + 1] = !cutn;
         int sc = -negamax(board, ks, -side, key ^ ZS, ev, depth - 1 - r, -beta, -beta + 1, ply + 1, 0);
         if (CNT[1]) return 0;
         if (sc >= beta) return beta;
@@ -928,6 +941,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             acc_move(ply, board, ks, pc, a, b, cap);
             PREVP[ply] = pc; PREVM[ply] = m;
             int v = -qsearch(board, ks, -side, nk, nev, -pb, -pb + 1, ply + 1);
+            CUTN[ply + 1] = !cutn;
             if (v >= pb && !CNT[1]) v = -negamax(board, ks, -side, nk, nev, depth - 4, -pb, -pb + 1, ply + 1, 1);
             board[a] = pc; board[b] = cap;
             if (pc == side) ks[pki] = a;
@@ -944,6 +958,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         int sb = tsc - TV(8, 2) * depth;
         EXCL[ply] = ttm + 1;
         int v = negamax(board, ks, side, key, ev, (depth - 1) / 2, sb - 1, sb, ply, 0);
+        CUTN[ply] = cutn;
         EXCL[ply] = 0;
         if (CNT[1]) return 0;
         if (v < sb) sext = 1;
@@ -1086,6 +1101,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         }
         PREVP[ply] = a != b ? pc : 0; PREVM[ply] = m;
         if (legal == 0) {
+            CUTN[ply + 1] = ispv ? 0 : !cutn;
             sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext, -beta, -alpha, ply + 1, 1);
         } else {
             int red = 0;
@@ -1105,14 +1121,21 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #elif P_ROOT == 2
                 if (ply == 0) red /= 2;
 #endif
+                if (TV(24, 0) && cutn) red += TV(24, 0);
+                if (TV(26, 0) && x > -1700000 && x < 1700000 && m != cm) red -= x / TV(26, 0);
                 if (red > depth - 2) red = depth - 2;
                 if (red < 0) red = 0;
             }
+            CUTN[ply + 1] = 1;
             sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext - red, -alpha - 1, -alpha, ply + 1, 1);
-            if (sc > alpha && red > 0 && !CNT[1])
+            if (sc > alpha && red > 0 && !CNT[1]) {
+                CUTN[ply + 1] = !cutn;
                 sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext, -alpha - 1, -alpha, ply + 1, 1);
-            if (sc > alpha && sc < beta && !CNT[1])
+            }
+            if (sc > alpha && sc < beta && !CNT[1]) {
+                CUTN[ply + 1] = 0;
                 sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext, -beta, -alpha, ply + 1, 1);
+            }
         }
         legal++;
         if (a != b) {
@@ -1129,7 +1152,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
                 if (alpha >= beta) {
                     if (quiet) {
                         if (KIL[ply][0] != m) { KIL[ply][1] = KIL[ply][0]; KIL[ply][0] = m; }
-                        HIS[a][b] += depth * depth;
+                        if (TV(25, 0)) hgrav64(&HIS[a][b], depth * depth * 16 < 1600 ? depth * depth * 16 : 1600); else HIS[a][b] += depth * depth;
 #if F_CONT
                         {
                             int cb = depth * depth * 16 < 1600 ? depth * depth * 16 : 1600;
@@ -1147,7 +1170,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #endif
 #if F_HM
                         /* 먼저 읽고도 못 막은 조용한 수는 깎음 */
-                        for (int k = 0; k < nq; k++) HIS[tq[k] / 90][tq[k] % 90] -= depth * depth;
+                        for (int k = 0; k < nq; k++) { if (TV(25, 0)) hgrav64(&HIS[tq[k] / 90][tq[k] % 90], -(depth * depth * 16 < 1600 ? depth * depth * 16 : 1600)); else HIS[tq[k] / 90][tq[k] % 90] -= depth * depth; }
 #endif
                     }
 #if F_CAPH
@@ -1239,6 +1262,7 @@ void jg_search(const int8_t *board, int side, int ms, int nodes, const int32_t *
     setup(board, side);
     if (prior) memcpy(ROOT, prior, sizeof ROOT); else memset(ROOT, 0, sizeof ROOT);
     for (int i = 0; i < MAXPLY; i++) KIL[i][0] = KIL[i][1] = -1;
+    CUTN[0] = 0;
     for (int a = 0; a < 90; a++)
         for (int b = 0; b < 90; b++) HIS[a][b] /= 8;
     int8_t b[90];
