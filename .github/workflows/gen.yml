@@ -1,0 +1,40 @@
+name: gen
+# 장기 신경망 학습 데이터 만들기: 장기 NNUE 스톡피시(선생님)가 두고 채점한 국면을 여러 대에서 동시에 모음. 결과는 gen-<번호> 산출물.
+on:
+  workflow_dispatch:
+    inputs:
+      shards: {description: "동시에 돌릴 대수", default: "12"}
+      hours: {description: "한 대가 만드는 시간", default: "5.5"}
+      nodes: {description: "선생님 한 수 노드", default: "20000"}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: {list: "${{ steps.m.outputs.list }}"}
+    steps:
+      - id: m
+        run: echo "list=$(python3 -c 'import json;print(json.dumps(list(range(${{ inputs.shards }}))))')" >> "$GITHUB_OUTPUT"
+  run:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: {k: "${{ fromJson(needs.plan.outputs.list) }}"}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 선생님 빌드
+        run: |
+          git clone --depth 1 https://github.com/fairy-stockfish/Fairy-Stockfish fs
+          ARCH=$(grep -q avx2 /proc/cpuinfo && echo x86-64-avx2 || echo x86-64-modern)
+          make -C fs/src -j4 build ARCH=$ARCH largeboards=yes > /dev/null
+          cp fs/src/stockfish fsf && nproc
+      - name: 국면 만들기
+        run: |
+          mkdir -p out && echo janggi-9991472750de > out/teacher.txt
+          cp nets/janggi-9991472750de.nnue gen/
+          SEED=$(( (GITHUB_RUN_ID % 1000000) * 100 + ${{ matrix.k }} ))
+          echo "씨앗 $SEED"
+          cd gen && python gen_local.py --fsf ../fsf --out ../out --hours ${{ inputs.hours }} --workers $(nproc) --nodes ${{ inputs.nodes }} --seed $SEED --evalfile janggi-9991472750de.nnue || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "gen-${{ matrix.k }}", path: out, retention-days: 30}
