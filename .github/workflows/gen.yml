@@ -6,6 +6,7 @@ on:
       shards: {description: "동시에 돌릴 대수", default: "12"}
       hours: {description: "한 대가 만드는 시간", default: "5.5"}
       nodes: {description: "선생님 한 수 노드", default: "20000"}
+      ours: {description: "우리 엔진이 두고 선생님이 채점(yes/no)", default: "no"}
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -28,13 +29,16 @@ jobs:
           ARCH=$(grep -q avx2 /proc/cpuinfo && echo x86-64-avx2 || echo x86-64-modern)
           make -C fs/src -j4 build ARCH=$ARCH largeboards=yes > /dev/null
           cp fs/src/stockfish fsf && nproc
+      - name: 우리 엔진 빌드
+        if: inputs.ours == 'yes'
+        run: gcc -O3 -march=native -shared -fPIC -o libjg.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNT_MAX=16 && pip install numpy
       - name: 국면 만들기
         run: |
           mkdir -p out && echo janggi-9991472750de > out/teacher.txt
           cp nets/janggi-9991472750de.nnue gen/
           SEED=$(( (GITHUB_RUN_ID % 1000000) * 100 + ${{ matrix.k }} ))
           echo "씨앗 $SEED"
-          cd gen && python gen_local.py --fsf ../fsf --out ../out --hours ${{ inputs.hours }} --workers $(nproc) --nodes ${{ inputs.nodes }} --seed $SEED --evalfile janggi-9991472750de.nnue || true
+          cd gen && python gen_local.py --fsf ../fsf --out ../out --hours ${{ inputs.hours }} --workers $(nproc) --nodes ${{ inputs.nodes }} --seed $SEED --evalfile janggi-9991472750de.nnue $( [ '${{ inputs.ours }}' = 'yes' ] && echo --ours ../libjg.so --ours_net ../nets/k4.bin --ours_theta ../x_gravlmr.json ) || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "gen-${{ matrix.k }}", path: out, retention-days: 30}

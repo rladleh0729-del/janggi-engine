@@ -50,6 +50,31 @@ class Engine:
         return self.wait("bestmove")
 
 
+class OurEngine:
+    """2026-12-16 우리 엔진(libjg) — '우리가 두고 선생님이 채점' 데이터용. 두는 수만 정하고 정답·점수는 늘 선생님 것"""
+    def __init__(self, lib, net, theta, w):
+        import shutil, tempfile
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        sys.path.insert(0, root)
+        import cjang
+        import janggi_rules as J
+        self.J = J
+        tmp = os.path.join(tempfile.gettempdir(), f"jg_gen_{os.getpid()}_{w}" + os.path.splitext(lib)[1])
+        shutil.copy(lib, tmp)  # 일꾼마다 따로 읽어 치환표가 안 섞이게
+        self.e = cjang.Engine(threads=1, nn_path=net, dll_path=tmp)
+        for i, v in enumerate(theta):
+            self.e.d.jn_tune(i, int(v))
+
+    def new_game(self):
+        self.e.TK[:] = 0
+
+    def move(self, fen, hist, nodes):
+        J = self.J
+        b, side, _ = J.parse_fen(fen)
+        r = self.e.search(b, side, 1.0, nodes=nodes, threads=1, history=hist)
+        return J.move_str(*r["best"]) if r["best"] else None
+
+
 SETUPS = [("n", "b", "b", "n"), ("b", "n", "n", "b"), ("n", "b", "n", "b"), ("b", "n", "b", "n")]
 
 
@@ -110,12 +135,17 @@ def worker(w, a, deadline):
     sf = _rules()
     rng = random.Random(a.seed * 1000 + w)
     e = Engine(a.fsf, variant=a.variant, evalfile=a.evalfile)
-    path = os.path.join(a.out, f"s{a.seed}_w{w}.jsonl")
+    ours = OurEngine(a.ours, a.ours_net, json.load(open(a.ours_theta))["theta"], w) if a.ours else None
+    path = os.path.join(a.out, f"s{a.seed}_w{w}" + ("_ours" if ours else "") + ".jsonl")
     games = rows_n = 0
     while time.time() < deadline:
         fen = random_start(rng)
         e.send("ucinewgame")
         rows, last, mate_left = [], None, None
+        mine = rng.choice(("w", "b", "wb")) if ours else ""   # 우리 엔진이 둘 쪽: 초·한·양쪽
+        hist = []
+        if ours:
+            ours.new_game()
         for ply in range(250):
             if last:
                 try:
@@ -130,8 +160,15 @@ def worker(w, a, deadline):
             if bm not in legal:
                 break
             cp = parse_score(out)
-            rnd = rng.random() < (0.3 if ply < 10 else 0.05)
+            rnd = rng.random() < ((0.3 if ply < 10 else 0.05) if not ours else (0.2 if ply < 8 else 0.0))
             last = rng.choice(legal) if rnd else bm
+            if ours:
+                b_, s_, _ = ours.J.parse_fen(fen)
+                hist.append((b_, s_))
+                if not rnd and s_ in mine:
+                    om = ours.move(fen, hist, a.ours_nodes)
+                    if om in legal:
+                        last = om
             rows.append((fen, bm, cp, ply, int(rnd)))
             if abs(cp) >= 29000:
                 mate_left = mate_left - 1 if mate_left is not None else 4
@@ -156,6 +193,10 @@ if __name__ == "__main__":
     ap.add_argument("--nodes", type=int, default=20000)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--evalfile", default=None)  # 장기 NNUE 파일(이름이 janggi 로 시작해야 함)
+    ap.add_argument("--ours", default=None)          # 우리 엔진 라이브러리(libjg.so/jgeng.dll) — 주면 '우리가 두고 선생님이 채점'
+    ap.add_argument("--ours_net", default=None)
+    ap.add_argument("--ours_theta", default=None)
+    ap.add_argument("--ours_nodes", type=int, default=30000)
     ap.add_argument("--variant", default="janggicasual")  # 2026-12-07: 빅장 없는 규칙(앱·엔진과 같게)
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
