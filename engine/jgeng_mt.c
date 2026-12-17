@@ -476,7 +476,8 @@ float NNW[NN_TOTAL];                 /* nn.bin 을 JS 가 여기에 씀 (float32
 #define QA 1024
 #define QB 512
 static int16_t FTQ[NN_FTN * NN_L1], FBQ[NN_L1];
-static int16_t W1Q[32 * 2 * NN_L1] __attribute__((aligned(16)));
+static int16_t W1Q[32 * 2 * NN_L1] __attribute__((aligned(32)));
+static float W2T[32 * 32] __attribute__((aligned(32)));   /* 둘째 층 가중치 전치(열 순서) — AVX2 용 */
 static int QREADY = 0;
 static inline int16_t q16(float x, float sc) {
     float y = x * sc; int v = (int)(y >= 0 ? y + 0.5f : y - 0.5f);
@@ -486,6 +487,7 @@ static void nn_quant(void) {
     for (int i = 0; i < NN_FTN * NN_L1; i++) FTQ[i] = q16(NNW[i], QA);
     for (int j = 0; j < NN_L1; j++) FBQ[j] = q16(NNW[P_FB + j], QA);
     for (int i = 0; i < 32 * 2 * NN_L1; i++) W1Q[i] = q16(NNW[P_W1 + i], QB);
+    for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) W2T[j * 32 + i] = NNW[P_W2 + i * 32 + j];
     QREADY = 1;
 }
 /* 판 기록(연속 반복 판정용): 게임에서 이미 나온 국면의 열쇠 */
@@ -567,8 +569,8 @@ static inline float nn_clip(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f
 #endif
 static int nn_eval(int ply, int side) {
     int us = side == 1 ? 0 : 1;
-    int16_t h[2 * NN_L1] __attribute__((aligned(16)));
-    float h2[32];
+    int16_t h[2 * NN_L1] __attribute__((aligned(32)));
+    float h2[32] __attribute__((aligned(32)));
 #ifdef __wasm_simd128__
     const v128_t lo = wasm_i16x8_splat(0), hi = wasm_i16x8_splat(QA);
     for (int j = 0; j < NN_L1; j += 8) {
@@ -589,25 +591,46 @@ static int nn_eval(int ply, int side) {
         h2[i] = nn_clip(NNW[P_B1 + i] + (float)t * (1.0f / ((float)QA * QB)));
     }
 #elif defined(__AVX2__)
+    /* 2026-12-17 속도: 첫 층은 8개 신경씩 묶어 합을 한 번에 모으고, 둘째 층은 전치 가중치로 FMA */
     const __m256i lo = _mm256_setzero_si256(), hi = _mm256_set1_epi16(QA);
     for (int j = 0; j < NN_L1; j += 16) {
         __m256i a = _mm256_loadu_si256((const __m256i *)&ACC[ply][us][j]), b = _mm256_loadu_si256((const __m256i *)&ACC[ply][1 - us][j]);
         _mm256_storeu_si256((__m256i *)&h[j], _mm256_max_epi16(_mm256_min_epi16(a, hi), lo));
         _mm256_storeu_si256((__m256i *)&h[NN_L1 + j], _mm256_max_epi16(_mm256_min_epi16(b, hi), lo));
     }
-    for (int i = 0; i < 32; i++) {
-        const int16_t *w = W1Q + i * 2 * NN_L1;
-        __m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
-        for (int j = 0; j < 2 * NN_L1; j += 32) {
-            s0 = _mm256_add_epi32(s0, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i *)&h[j]), _mm256_loadu_si256((const __m256i *)&w[j])));
-            s1 = _mm256_add_epi32(s1, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i *)&h[j + 16]), _mm256_loadu_si256((const __m256i *)&w[j + 16])));
+    const __m256 sc = _mm256_set1_ps(1.0f / ((float)QA * QB)), fz = _mm256_setzero_ps(), f1 = _mm256_set1_ps(1.0f);
+    for (int g = 0; g < 32; g += 8) {
+        __m256i s8[8];
+        for (int k = 0; k < 8; k++) {
+            const int16_t *w = W1Q + (g + k) * 2 * NN_L1;
+            __m256i a0 = _mm256_setzero_si256(), a1 = _mm256_setzero_si256();
+            for (int j = 0; j < 2 * NN_L1; j += 32) {
+                a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i *)&h[j]), _mm256_load_si256((const __m256i *)&w[j])));
+                a1 = _mm256_add_epi32(a1, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i *)&h[j + 16]), _mm256_load_si256((const __m256i *)&w[j + 16])));
+            }
+            s8[k] = _mm256_add_epi32(a0, a1);
         }
-        s0 = _mm256_add_epi32(s0, s1);
-        __m128i x = _mm_add_epi32(_mm256_castsi256_si128(s0), _mm256_extracti128_si256(s0, 1));
-        x = _mm_add_epi32(x, _mm_shuffle_epi32(x, 0x4E));
-        x = _mm_add_epi32(x, _mm_shuffle_epi32(x, 0xB1));
-        h2[i] = nn_clip(NNW[P_B1 + i] + (float)_mm_cvtsi128_si32(x) * (1.0f / ((float)QA * QB)));
+        __m256i t0 = _mm256_hadd_epi32(s8[0], s8[1]), t1 = _mm256_hadd_epi32(s8[2], s8[3]);
+        __m256i t2 = _mm256_hadd_epi32(s8[4], s8[5]), t3 = _mm256_hadd_epi32(s8[6], s8[7]);
+        __m256i u0 = _mm256_hadd_epi32(t0, t1), u1 = _mm256_hadd_epi32(t2, t3);
+        __m256i r = _mm256_add_epi32(_mm256_permute2x128_si256(u0, u1, 0x20), _mm256_permute2x128_si256(u0, u1, 0x31));
+        __m256 v = _mm256_add_ps(_mm256_loadu_ps(&NNW[P_B1 + g]), _mm256_mul_ps(_mm256_cvtepi32_ps(r), sc));
+        _mm256_storeu_ps(&h2[g], _mm256_min_ps(_mm256_max_ps(v, fz), f1));
     }
+    __m256 o0 = _mm256_loadu_ps(&NNW[P_B2]), o1 = _mm256_loadu_ps(&NNW[P_B2 + 8]);
+    __m256 o2 = _mm256_loadu_ps(&NNW[P_B2 + 16]), o3 = _mm256_loadu_ps(&NNW[P_B2 + 24]);
+    for (int j = 0; j < 32; j++) {
+        const float *w = W2T + j * 32; __m256 x = _mm256_set1_ps(h2[j]);
+        o0 = _mm256_fmadd_ps(_mm256_load_ps(w), x, o0); o1 = _mm256_fmadd_ps(_mm256_load_ps(w + 8), x, o1);
+        o2 = _mm256_fmadd_ps(_mm256_load_ps(w + 16), x, o2); o3 = _mm256_fmadd_ps(_mm256_load_ps(w + 24), x, o3);
+    }
+    __m256 acc = _mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(o0, fz), f1), _mm256_loadu_ps(&NNW[P_WO]));
+    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o1, fz), f1), _mm256_loadu_ps(&NNW[P_WO + 8]), acc);
+    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o2, fz), f1), _mm256_loadu_ps(&NNW[P_WO + 16]), acc);
+    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o3, fz), f1), _mm256_loadu_ps(&NNW[P_WO + 24]), acc);
+    __m128 q = _mm_add_ps(_mm256_castps256_ps128(acc), _mm256_extractf128_ps(acc, 1));
+    q = _mm_add_ps(q, _mm_movehl_ps(q, q)); q = _mm_add_ss(q, _mm_shuffle_ps(q, q, 1));
+    return (int)((NNW[P_BO] + _mm_cvtss_f32(q)) * 300.0f);
 #else
     for (int j = 0; j < NN_L1; j++) {
         int a = ACC[ply][us][j], b = ACC[ply][1 - us][j];
