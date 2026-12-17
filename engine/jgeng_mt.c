@@ -291,6 +291,29 @@ static int see(const int8_t *board, int m) {
     while (d > 0) { gain[d - 1] = -(-gain[d - 1] > gain[d] ? -gain[d - 1] : gain[d]); d--; }
     return gain[0];
 }
+/* 2026-12-17 스톡피시식 see_ge: see(m) >= thr 인지만, 답이 정해지면 바로 멈춤. 옛 see 는 되잡힌 뒤 상대가
+ * 또 잡는 경우를 빼먹어 너무 낙관적인 때가 있었음(0.09%). TV(27) 켜면 이쪽을 씀 */
+static int see_ge_sf(const int8_t *board, int m, int thr) {
+    int a = m / 90, s = m % 90, pc = board[a];
+    if (a == s) return 0 >= thr;
+    int swap = VV[iabs(board[s])] - thr;
+    if (swap < 0) return 0;
+    swap = VV[iabs(pc)] - swap;
+    if (swap <= 0) return 1;
+    int8_t b[90];
+    memcpy(b, board, 90);
+    b[s] = pc; b[a] = 0;
+    int side = pc > 0 ? -1 : 1, res = 1;
+    for (int d = 0; d < 32; d++) {
+        int v, from = least_att(b, s, side, &v);
+        if (from < 0) break;
+        res ^= 1;
+        if ((swap = v - swap) < res) break;
+        b[s] = b[from]; b[from] = 0; side = -side;
+    }
+    return res;
+}
+#define SEE_GE(b, m, t) (TV(27, 0) ? see_ge_sf((b), (m), (t)) : (see((b), (m)) >= (t)))
 #if F_CONT
 static int16_t CONTH[15 * 90][15 * 90];   /* 같이 씀: [앞 수 (말, 도착)][이 수 (말, 도착)] */
 #endif
@@ -720,7 +743,7 @@ static int qsearch(int8_t *board, int *ks, int side, uint64_t key, int ev, int a
         uint64_t nk = key ^ ZS;
         if (!chk && cap != 0 && cap != -side && best + VAL[iabs(cap)] + 200 < alpha) continue;
 #if F_SEE
-        if (!chk && cap != -side && VV[iabs(pc)] > VV[iabs(cap)] && see(board, m) < 0) continue;
+        if (!chk && cap != -side && VV[iabs(pc)] > VV[iabs(cap)] && !SEE_GE(board, m, 0)) continue;
 #endif
         if (a != b) {
             board[b] = pc; board[a] = 0;
@@ -954,7 +977,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         for (int i = 0; i < pn; i++) {
             int m = pmv[i], a = m / 90, b = m % 90, pc = board[a], cap = board[b];
             if (a == b || cap == 0 || cap == -side) continue;
-            if (see(board, m) < pb - sev) continue;
+            if (!SEE_GE(board, m, pb - sev)) continue;
             board[b] = pc; board[a] = 0;
             if (pc == side) ks[pki] = b;
             int bad = in_check(board, side, ks) || (pbik && bikjang(board, ks));
@@ -1025,7 +1048,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         }
 #if F_SEE
         /* 손해 보는 잡기는 조용한 수 뒤로 */
-        if (v != 0 && m != ttm && ms[i] >= 2000000 && VV[iabs(board[a])] > VV[iabs(v)] && see(board, m) < 0) ms[i] -= 3800000;
+        if (v != 0 && m != ttm && ms[i] >= 2000000 && VV[iabs(board[a])] > VV[iabs(v)] && !SEE_GE(board, m, 0)) ms[i] -= 3800000;
 #endif
     }
     int tq[64], nq = 0, tc[32], nc = 0;   /* 이 마디에서 읽은 조용한 수·잡는 수(기록 깎기용) */
@@ -1049,7 +1072,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         /* 얕은 곳: 잡고 잡히면 손해인 잡기, 말을 공짜로 내주는 조용한 수는 안 봄 */
         if (legal > 0 && !ispv && !chk && ply > 0 && best > -MATE + 300 && depth <= 4 && cap != -side
             && m != KIL[ply][0] && m != KIL[ply][1] && (cap == 0 || VV[iabs(pc)] > VV[iabs(cap)])
-            && see(board, m) < (cap ? -TV(9, 100) * depth : -TV(10, 30) * depth * depth))
+            && !SEE_GE(board, m, cap ? -TV(9, 100) * depth : -TV(10, 30) * depth * depth))
             continue;
 #endif
         /* 늦은 수 가지치기 · 헛수 가지치기 */
