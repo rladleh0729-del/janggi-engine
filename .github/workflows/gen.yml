@@ -48,7 +48,7 @@ jobs:
           cp nets/janggi-9991472750de.nnue gen/
           SEED=$(( (GITHUB_RUN_ID % 1000000) * 100 + ${{ matrix.k }} ))
           echo "씨앗 $SEED"
-          cd gen && python gen_local.py --fsf ../fsf --out ../out --hours ${{ env.HOURS }} --workers $(nproc) --nodes ${{ env.NODES }} --seed $SEED --evalfile janggi-9991472750de.nnue $( [ '${{ env.OURS }}' = 'yes' ] && echo --ours ../libjg.so --ours_net ../nets/${{ env.OURS_NET }} --ours_theta ../x_gravlmr.json ) || true
+          cd gen && python gen_local.py --fsf ../fsf --out ../out --hours ${{ env.HOURS }} --workers $(nproc) --nodes ${{ env.NODES }} --seed $SEED --evalfile janggi-9991472750de.nnue $( [ '${{ env.OURS }}' = 'yes' ] && echo --ours ../libjg.so --ours_net ../nets/${{ env.OURS_NET }} --ours_theta ../x_seesf.json ) || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "gen-${{ matrix.k }}", path: out, retention-days: 30}
