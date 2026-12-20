@@ -487,20 +487,35 @@ static inline uint64_t pawn_key(const int8_t *b) {
 #endif
 #define NN_FTN 10531
 #define P_FB (NN_FTN * NN_L1)
-#define P_W1 (P_FB + NN_L1)
-#define P_B1 (P_W1 + 32 * 2 * NN_L1)
-#define P_W2 (P_B1 + 32)
-#define P_B2 (P_W2 + 32 * 32)
-#define P_WO (P_B2 + 32)
-#define P_BO (P_WO + 32)
-#define NN_TOTAL (P_BO + 1)
+#ifndef NN_HEADS
+#define NN_HEADS 1
+#endif
+#ifndef NN_MODE          /* 0 머리 하나 · 1 기물 수로 머리 고르기(버킷) · 2 관리자가 머리 비중 정하기(전문가 혼합) */
+#define NN_MODE 0
+#endif
+#define NN_HS (32 * 2 * NN_L1 + 32 + 32 * 32 + 32 + 32 + 1)
+#define P_W1e(e) (P_FB + NN_L1 + (e) * NN_HS)
+#define P_B1e(e) (P_W1e(e) + 32 * 2 * NN_L1)
+#define P_W2e(e) (P_B1e(e) + 32)
+#define P_B2e(e) (P_W2e(e) + 32 * 32)
+#define P_WOe(e) (P_B2e(e) + 32)
+#define P_BOe(e) (P_WOe(e) + 32)
+#define P_W1 P_W1e(0)
+#define P_B1 P_B1e(0)
+#define P_W2 P_W2e(0)
+#define P_B2 P_B2e(0)
+#define P_WO P_WOe(0)
+#define P_BO P_BOe(0)
+#define P_GW (P_FB + NN_L1 + NN_HEADS * NN_HS)
+#define P_GB (P_GW + (NN_MODE == 2 ? NN_HEADS * 2 * NN_L1 : 0))
+#define NN_TOTAL (P_GB + (NN_MODE == 2 ? NN_HEADS : 0))
 float NNW[NN_TOTAL];                 /* nn.bin 을 JS 가 여기에 씀 (float32, 1357409개) */
 /* 정수판(2026-12-07): 누산기 int16(×QA), 첫 층 가중치 int16(×QB). NNW(float)에서 처음 한 번 만듦 */
 #define QA 1024
 #define QB 512
 static int16_t FTQ[NN_FTN * NN_L1], FBQ[NN_L1];
-static int16_t W1Q[32 * 2 * NN_L1] __attribute__((aligned(32)));
-static float W2T[32 * 32] __attribute__((aligned(32)));   /* 둘째 층 가중치 전치(열 순서) — AVX2 용 */
+static int16_t W1Q[NN_HEADS * 32 * 2 * NN_L1] __attribute__((aligned(32)));
+static float W2T[NN_HEADS * 32 * 32] __attribute__((aligned(32)));   /* 둘째 층 가중치 전치(열 순서) — AVX2 용 */
 static int QREADY = 0;
 static inline int16_t q16(float x, float sc) {
     float y = x * sc; int v = (int)(y >= 0 ? y + 0.5f : y - 0.5f);
@@ -509,8 +524,10 @@ static inline int16_t q16(float x, float sc) {
 static void nn_quant(void) {
     for (int i = 0; i < NN_FTN * NN_L1; i++) FTQ[i] = q16(NNW[i], QA);
     for (int j = 0; j < NN_L1; j++) FBQ[j] = q16(NNW[P_FB + j], QA);
-    for (int i = 0; i < 32 * 2 * NN_L1; i++) W1Q[i] = q16(NNW[P_W1 + i], QB);
-    for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) W2T[j * 32 + i] = NNW[P_W2 + i * 32 + j];
+    for (int e = 0; e < NN_HEADS; e++) {
+        for (int i = 0; i < 32 * 2 * NN_L1; i++) W1Q[e * 64 * NN_L1 + i] = q16(NNW[P_W1e(e) + i], QB);
+        for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) W2T[e * 1024 + j * 32 + i] = NNW[P_W2e(e) + i * 32 + j];
+    }
     QREADY = 1;
 }
 /* 판 기록(연속 반복 판정용): 게임에서 이미 나온 국면의 열쇠 */
@@ -590,42 +607,44 @@ static inline float nn_clip(float x) { return x < 0.0f ? 0.0f : (x > 1.0f ? 1.0f
 #if !defined(__wasm_simd128__) && defined(__AVX2__)
 #include <immintrin.h>
 #endif
-static int nn_eval(int ply, int side) {
-    int us = side == 1 ? 0 : 1;
-    int16_t h[2 * NN_L1] __attribute__((aligned(32)));
+/* 머리 하나: 첫 층 출력 h(정수, ×QA) → 점수(1 = 300점). 2026-12-20 머리 여러 개 지원 */
+static float nn_head(const int16_t *h, int e) {
     float h2[32] __attribute__((aligned(32)));
 #ifdef __wasm_simd128__
-    const v128_t lo = wasm_i16x8_splat(0), hi = wasm_i16x8_splat(QA);
-    for (int j = 0; j < NN_L1; j += 8) {
-        v128_t a = wasm_v128_load(&ACC[ply][us][j]), b = wasm_v128_load(&ACC[ply][1 - us][j]);
-        wasm_v128_store(&h[j], wasm_i16x8_max(wasm_i16x8_min(a, hi), lo));
-        wasm_v128_store(&h[NN_L1 + j], wasm_i16x8_max(wasm_i16x8_min(b, hi), lo));
-    }
-    for (int i = 0; i < 32; i++) {
-        const int16_t *w = W1Q + i * 2 * NN_L1;
-        v128_t s0 = wasm_i32x4_splat(0), s1 = wasm_i32x4_splat(0);
-        for (int j = 0; j < 2 * NN_L1; j += 16) {
-            s0 = wasm_i32x4_add(s0, wasm_i32x4_dot_i16x8(wasm_v128_load(&h[j]), wasm_v128_load(&w[j])));
-            s1 = wasm_i32x4_add(s1, wasm_i32x4_dot_i16x8(wasm_v128_load(&h[j + 8]), wasm_v128_load(&w[j + 8])));
+    const v128_t sc = wasm_f32x4_splat(1.0f / ((float)QA * QB)), fz = wasm_f32x4_splat(0.0f), f1 = wasm_f32x4_splat(1.0f);
+    for (int g = 0; g < 32; g += 4) {
+        v128_t s4[4];
+        for (int k = 0; k < 4; k++) {
+            const int16_t *w = W1Q + e * 64 * NN_L1 + (g + k) * 2 * NN_L1;
+            v128_t s0 = wasm_i32x4_splat(0), s1 = wasm_i32x4_splat(0);
+            for (int j = 0; j < 2 * NN_L1; j += 16) {
+                s0 = wasm_i32x4_add(s0, wasm_i32x4_dot_i16x8(wasm_v128_load(&h[j]), wasm_v128_load(&w[j])));
+                s1 = wasm_i32x4_add(s1, wasm_i32x4_dot_i16x8(wasm_v128_load(&h[j + 8]), wasm_v128_load(&w[j + 8])));
+            }
+            s4[k] = wasm_i32x4_add(s0, s1);
         }
-        s0 = wasm_i32x4_add(s0, s1);
-        int32_t t = wasm_i32x4_extract_lane(s0, 0) + wasm_i32x4_extract_lane(s0, 1)
-                  + wasm_i32x4_extract_lane(s0, 2) + wasm_i32x4_extract_lane(s0, 3);
-        h2[i] = nn_clip(NNW[P_B1 + i] + (float)t * (1.0f / ((float)QA * QB)));
+        v128_t t0 = wasm_i32x4_add(wasm_i32x4_shuffle(s4[0], s4[1], 0, 4, 1, 5), wasm_i32x4_shuffle(s4[0], s4[1], 2, 6, 3, 7));
+        v128_t t1 = wasm_i32x4_add(wasm_i32x4_shuffle(s4[2], s4[3], 0, 4, 1, 5), wasm_i32x4_shuffle(s4[2], s4[3], 2, 6, 3, 7));
+        v128_t r = wasm_i32x4_add(wasm_i32x4_shuffle(t0, t1, 0, 1, 4, 5), wasm_i32x4_shuffle(t0, t1, 2, 3, 6, 7));
+        v128_t v = wasm_f32x4_add(wasm_v128_load(&NNW[P_B1e(e) + g]), wasm_f32x4_mul(wasm_f32x4_convert_i32x4(r), sc));
+        wasm_v128_store(&h2[g], wasm_f32x4_min(wasm_f32x4_max(v, fz), f1));
     }
+    v128_t o[8];
+    for (int k = 0; k < 8; k++) o[k] = wasm_v128_load(&NNW[P_B2e(e) + 4 * k]);
+    for (int j = 0; j < 32; j++) {
+        const float *w = W2T + e * 1024 + j * 32; v128_t x = wasm_f32x4_splat(h2[j]);
+        for (int k = 0; k < 8; k++) o[k] = wasm_f32x4_add(o[k], wasm_f32x4_mul(wasm_v128_load(w + 4 * k), x));
+    }
+    v128_t acc = wasm_f32x4_splat(0.0f);
+    for (int k = 0; k < 8; k++) acc = wasm_f32x4_add(acc, wasm_f32x4_mul(wasm_f32x4_min(wasm_f32x4_max(o[k], fz), f1), wasm_v128_load(&NNW[P_WOe(e) + 4 * k])));
+    float sum = wasm_f32x4_extract_lane(acc, 0) + wasm_f32x4_extract_lane(acc, 1) + wasm_f32x4_extract_lane(acc, 2) + wasm_f32x4_extract_lane(acc, 3);
+    return NNW[P_BOe(e)] + sum;
 #elif defined(__AVX2__)
-    /* 2026-12-17 속도: 첫 층은 8개 신경씩 묶어 합을 한 번에 모으고, 둘째 층은 전치 가중치로 FMA */
-    const __m256i lo = _mm256_setzero_si256(), hi = _mm256_set1_epi16(QA);
-    for (int j = 0; j < NN_L1; j += 16) {
-        __m256i a = _mm256_loadu_si256((const __m256i *)&ACC[ply][us][j]), b = _mm256_loadu_si256((const __m256i *)&ACC[ply][1 - us][j]);
-        _mm256_storeu_si256((__m256i *)&h[j], _mm256_max_epi16(_mm256_min_epi16(a, hi), lo));
-        _mm256_storeu_si256((__m256i *)&h[NN_L1 + j], _mm256_max_epi16(_mm256_min_epi16(b, hi), lo));
-    }
     const __m256 sc = _mm256_set1_ps(1.0f / ((float)QA * QB)), fz = _mm256_setzero_ps(), f1 = _mm256_set1_ps(1.0f);
     for (int g = 0; g < 32; g += 8) {
         __m256i s8[8];
         for (int k = 0; k < 8; k++) {
-            const int16_t *w = W1Q + (g + k) * 2 * NN_L1;
+            const int16_t *w = W1Q + e * 64 * NN_L1 + (g + k) * 2 * NN_L1;
             __m256i a0 = _mm256_setzero_si256(), a1 = _mm256_setzero_si256();
             for (int j = 0; j < 2 * NN_L1; j += 32) {
                 a0 = _mm256_add_epi32(a0, _mm256_madd_epi16(_mm256_loadu_si256((const __m256i *)&h[j]), _mm256_load_si256((const __m256i *)&w[j])));
@@ -637,51 +656,89 @@ static int nn_eval(int ply, int side) {
         __m256i t2 = _mm256_hadd_epi32(s8[4], s8[5]), t3 = _mm256_hadd_epi32(s8[6], s8[7]);
         __m256i u0 = _mm256_hadd_epi32(t0, t1), u1 = _mm256_hadd_epi32(t2, t3);
         __m256i r = _mm256_add_epi32(_mm256_permute2x128_si256(u0, u1, 0x20), _mm256_permute2x128_si256(u0, u1, 0x31));
-        __m256 v = _mm256_add_ps(_mm256_loadu_ps(&NNW[P_B1 + g]), _mm256_mul_ps(_mm256_cvtepi32_ps(r), sc));
+        __m256 v = _mm256_add_ps(_mm256_loadu_ps(&NNW[P_B1e(e) + g]), _mm256_mul_ps(_mm256_cvtepi32_ps(r), sc));
         _mm256_storeu_ps(&h2[g], _mm256_min_ps(_mm256_max_ps(v, fz), f1));
     }
-    __m256 o0 = _mm256_loadu_ps(&NNW[P_B2]), o1 = _mm256_loadu_ps(&NNW[P_B2 + 8]);
-    __m256 o2 = _mm256_loadu_ps(&NNW[P_B2 + 16]), o3 = _mm256_loadu_ps(&NNW[P_B2 + 24]);
+    __m256 o0 = _mm256_loadu_ps(&NNW[P_B2e(e)]), o1 = _mm256_loadu_ps(&NNW[P_B2e(e) + 8]);
+    __m256 o2 = _mm256_loadu_ps(&NNW[P_B2e(e) + 16]), o3 = _mm256_loadu_ps(&NNW[P_B2e(e) + 24]);
     for (int j = 0; j < 32; j++) {
-        const float *w = W2T + j * 32; __m256 x = _mm256_set1_ps(h2[j]);
+        const float *w = W2T + e * 1024 + j * 32; __m256 x = _mm256_set1_ps(h2[j]);
         o0 = _mm256_fmadd_ps(_mm256_load_ps(w), x, o0); o1 = _mm256_fmadd_ps(_mm256_load_ps(w + 8), x, o1);
         o2 = _mm256_fmadd_ps(_mm256_load_ps(w + 16), x, o2); o3 = _mm256_fmadd_ps(_mm256_load_ps(w + 24), x, o3);
     }
-    __m256 acc = _mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(o0, fz), f1), _mm256_loadu_ps(&NNW[P_WO]));
-    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o1, fz), f1), _mm256_loadu_ps(&NNW[P_WO + 8]), acc);
-    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o2, fz), f1), _mm256_loadu_ps(&NNW[P_WO + 16]), acc);
-    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o3, fz), f1), _mm256_loadu_ps(&NNW[P_WO + 24]), acc);
+    __m256 acc = _mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(o0, fz), f1), _mm256_loadu_ps(&NNW[P_WOe(e)]));
+    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o1, fz), f1), _mm256_loadu_ps(&NNW[P_WOe(e) + 8]), acc);
+    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o2, fz), f1), _mm256_loadu_ps(&NNW[P_WOe(e) + 16]), acc);
+    acc = _mm256_fmadd_ps(_mm256_min_ps(_mm256_max_ps(o3, fz), f1), _mm256_loadu_ps(&NNW[P_WOe(e) + 24]), acc);
     __m128 q = _mm_add_ps(_mm256_castps256_ps128(acc), _mm256_extractf128_ps(acc, 1));
     q = _mm_add_ps(q, _mm_movehl_ps(q, q)); q = _mm_add_ss(q, _mm_shuffle_ps(q, q, 1));
-    return (int)((NNW[P_BO] + _mm_cvtss_f32(q)) * 300.0f);
+    return NNW[P_BOe(e)] + _mm_cvtss_f32(q);
+#else
+    for (int i = 0; i < 32; i++) {
+        const int16_t *w = W1Q + e * 64 * NN_L1 + i * 2 * NN_L1;
+        int32_t t = 0;
+        for (int j = 0; j < 2 * NN_L1; j++) t += (int32_t)h[j] * w[j];
+        h2[i] = nn_clip(NNW[P_B1e(e) + i] + (float)t * (1.0f / ((float)QA * QB)));
+    }
+    float out = NNW[P_BOe(e)];
+    for (int i = 0; i < 32; i++) {
+        float t = NNW[P_B2e(e) + i];
+        const float *w = NNW + P_W2e(e) + i * 32;
+        for (int j = 0; j < 32; j++) t += w[j] * h2[j];
+        out += NNW[P_WOe(e) + i] * nn_clip(t);
+    }
+    return out;
+#endif
+}
+static int nn_eval(int ply, int side, const int8_t *board) {
+    int us = side == 1 ? 0 : 1;
+    int16_t h[2 * NN_L1] __attribute__((aligned(32)));
+#ifdef __wasm_simd128__
+    /* 2026-12-17 속도: 첫 층 4개 신경씩 합 모으기, 둘째 층 전치 가중치로 한꺼번에 */
+    const v128_t lo = wasm_i16x8_splat(0), hi = wasm_i16x8_splat(QA);
+    for (int j = 0; j < NN_L1; j += 8) {
+        v128_t a = wasm_v128_load(&ACC[ply][us][j]), b = wasm_v128_load(&ACC[ply][1 - us][j]);
+        wasm_v128_store(&h[j], wasm_i16x8_max(wasm_i16x8_min(a, hi), lo));
+        wasm_v128_store(&h[NN_L1 + j], wasm_i16x8_max(wasm_i16x8_min(b, hi), lo));
+    }
+#elif defined(__AVX2__)
+    /* 2026-12-17 속도: 첫 층은 8개 신경씩 묶어 합을 한 번에 모으고, 둘째 층은 전치 가중치로 FMA */
+    const __m256i lo = _mm256_setzero_si256(), hi = _mm256_set1_epi16(QA);
+    for (int j = 0; j < NN_L1; j += 16) {
+        __m256i a = _mm256_loadu_si256((const __m256i *)&ACC[ply][us][j]), b = _mm256_loadu_si256((const __m256i *)&ACC[ply][1 - us][j]);
+        _mm256_storeu_si256((__m256i *)&h[j], _mm256_max_epi16(_mm256_min_epi16(a, hi), lo));
+        _mm256_storeu_si256((__m256i *)&h[NN_L1 + j], _mm256_max_epi16(_mm256_min_epi16(b, hi), lo));
+    }
 #else
     for (int j = 0; j < NN_L1; j++) {
         int a = ACC[ply][us][j], b = ACC[ply][1 - us][j];
         h[j] = (int16_t)(a < 0 ? 0 : (a > QA ? QA : a));
         h[NN_L1 + j] = (int16_t)(b < 0 ? 0 : (b > QA ? QA : b));
     }
-    for (int i = 0; i < 32; i++) {
-        const int16_t *w = W1Q + i * 2 * NN_L1;
-        int32_t t = 0;
-        for (int j = 0; j < 2 * NN_L1; j++) t += (int32_t)h[j] * w[j];
-        h2[i] = nn_clip(NNW[P_B1 + i] + (float)t * (1.0f / ((float)QA * QB)));
-    }
 #endif
-    float out = NNW[P_BO];
-    for (int i = 0; i < 32; i++) {
-        float t = NNW[P_B2 + i];
-        const float *w = NNW + P_W2 + i * 32;
-        for (int j = 0; j < 32; j++) t += w[j] * h2[j];
-        out += NNW[P_WO + i] * nn_clip(t);
-    }
-    return (int)(out * 300.0f);
+#if NN_MODE == 1
+    int c = -3; for (int s = 0; s < 90; s++) c += board[s] != 0;   /* 궁 빼고 기물 수 - 1 */
+    int bk = c < 0 ? 0 : c / 4; if (bk > NN_HEADS - 1) bk = NN_HEADS - 1;
+    return (int)(nn_head(h, bk) * 300.0f);
+#elif NN_MODE == 2
+    float g[NN_HEADS], mx = -1e30f, z = 0.0f, out = 0.0f;
+    for (int e = 0; e < NN_HEADS; e++) { const float *w = NNW + P_GW + e * 2 * NN_L1; float t = 0.0f;
+        for (int j = 0; j < 2 * NN_L1; j++) t += w[j] * (float)h[j];
+        g[e] = NNW[P_GB + e] + t * (1.0f / QA); if (g[e] > mx) mx = g[e]; }
+    for (int e = 0; e < NN_HEADS; e++) { g[e] = __builtin_expf(g[e] - mx); z += g[e]; }
+    for (int e = 0; e < NN_HEADS; e++) if (g[e] > 0.002f * z) out += g[e] * nn_head(h, e);   /* 비중이 아주 작은 머리는 건너뜀 */
+    return (int)(out / z * 300.0f);
+#else
+    (void)board;
+    return (int)(nn_head(h, 0) * 300.0f);
+#endif
 }
 
 /* 평가 기억표: 같은 국면(둘 차례 포함 열쇠)의 신경망 점수를 다시 계산하지 않음 */
-static inline int nn_eval_c(int ply, int side, uint64_t key) {
+static inline int nn_eval_c(int ply, int side, uint64_t key, const int8_t *board) {
     uint32_t i = (uint32_t)(key >> 7) & ((1u << EC_BITS) - 1);
     if (ECK[i] == key) return ECV[i];
-    int v = nn_eval(ply, side);
+    int v = nn_eval(ply, side, board);
     ECK[i] = key; ECV[i] = v;
     return v;
 }
@@ -695,7 +752,7 @@ static void hist_key_add(const int8_t *board, int side) {
 
 static int qsearch(int8_t *board, int *ks, int side, uint64_t key, int ev, int alpha, int beta, int ply) {
     if (tick()) return 0;
-    if (ply >= MAXPLY - 1) return nn_eval(ply, side);
+    if (ply >= MAXPLY - 1) return nn_eval(ply, side, board);
 #if F_QTT
     /* 정지 탐색도 치환표를 봄(깊이 0 칸) */
     uint64_t qidx = key & TT_MASK, qdata = TD[qidx];
@@ -713,7 +770,7 @@ static int qsearch(int8_t *board, int *ks, int side, uint64_t key, int ev, int a
     int chk = in_check(board, side, ks);
     int best = -INF;
     if (!chk) {
-        best = nn_eval_c(ply, side, key);
+        best = nn_eval_c(ply, side, key, board);
         if (best >= beta) return best;
         if (best > alpha) alpha = best;
     }
@@ -919,7 +976,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #endif
     int rawev = NOSEV, cidx = -1;
     if (!chk && ply > 0) {
-        sev = nn_eval_c(ply, side, key);
+        sev = nn_eval_c(ply, side, key, board);
         rawev = sev;
 #if F_CORR
         if (TV(18, 0)) { cidx = (int)(pawn_key(board) & 16383); sev += CORRH[side == 1 ? 0 : 1][cidx] / 256; }

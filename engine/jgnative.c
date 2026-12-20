@@ -113,7 +113,7 @@ API void jn_hist_clear(void) { jg_hist_clear(); }
 API void jn_hist_add(const int8_t *board, int side) { jg_hist_add(board, side); }
 API int jn_legal(const int8_t *board, int side, int *out) { int8_t b[90]; int ks[2]; memcpy(b, board, 90); kings(b, ks); return jg_gen_legal(b, side, ks, out); }
 API int jn_probe(int move, int thr, int depth) { jn_bind(0); return jg_probe(move, thr, depth); }
-API int jn_static_eval(const int8_t *board, int side) { int8_t b[90]; int ks[2]; memcpy(b, board, 90); kings(b, ks); jn_bind(0); nn_refresh(0, 0, b, ks); nn_refresh(0, 1, b, ks); return nn_eval(0, side); }
+API int jn_static_eval(const int8_t *board, int side) { int8_t b[90]; int ks[2]; memcpy(b, board, 90); kings(b, ks); jn_bind(0); nn_refresh(0, 0, b, ks); nn_refresh(0, 1, b, ks); return nn_eval(0, side, b); }
 #ifdef TUNABLE
 API void jn_tune(int i, int v) { if (i >= 0 && i < 32) { TUNE[i] = v; TUNE_SET[i] = 1; } }
 #endif

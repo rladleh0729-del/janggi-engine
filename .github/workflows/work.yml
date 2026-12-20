@@ -29,6 +29,8 @@ jobs:
         run: gcc -O3 -march=native -shared -fPIC -o libjg.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNT_MAX=16
         # 큰 신경망(L1 256)용 엔진도 같이 빌드
       - run: gcc -O3 -march=native -shared -fPIC -o libjg256.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=256 -DNT_MAX=16
+      - run: gcc -O3 -march=native -shared -fPIC -o libjgb8.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNN_HEADS=8 -DNN_MODE=1 -DNT_MAX=16
+      - run: gcc -O3 -march=native -shared -fPIC -o libjgm4.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNN_HEADS=4 -DNN_MODE=2 -DNT_MAX=16
       - name: 스톡피시 빌드
         if: inputs.fsf == 'yes'
         run: |
