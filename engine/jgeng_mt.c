@@ -165,6 +165,9 @@ static int DONE_GEN = 0;      /* 같이 씀: 본 일꾼이 끝낸 판 번호 */
 #ifndef P_ROOT
 #define P_ROOT 0      /* 루트 줄여 읽기 약하게: 1 = 루트는 안 줄임, 2 = 절반만 (2026-12-13 묶임 국면 e4e5 놓침) */
 #endif
+#ifndef P_SCR
+#define P_SCR 0       /* 2026-12-21 장기 전용: 포 받침 · 마 · 상 멱을 바꿔 새로 노리거나 막는 조용한 수는 덜 버리고 덜 줄임 */
+#endif
 #ifndef P_HP
 #define P_HP 0        /* 기록 가지치기: 얕은 곳에서 기록이 아주 나쁜 조용한 수 버림 */
 #endif
@@ -338,6 +341,60 @@ static int king_danger(const int8_t *board, int side, const int *ks) {
         if (p == -6 * side && (r < kr - 3 || r > kr + 3)) d += 2;
     }
     return d;
+}
+#endif
+
+#if P_SCR
+/* s 칸의 포 · 마 · 상이 노리는 가장 비싼 상대 말 값 (궁 · 졸 · 포는 뺌) */
+static int piece_threat(const int8_t *b, int s) {
+    int p = b[s], side = p > 0 ? 1 : -1, k = p > 0 ? p : -p, best = 0;
+    if (k == 6) {
+        for (int d = 0; d < NDIR[s]; d++) {
+            int screen = 0;
+            for (int i = 0; i < RAYN[s][d]; i++) {
+                int q = b[RAYS[s][d][i]];
+                if (!screen) { if (q) { if (q == 6 || q == -6) break; screen = 1; } continue; }
+                if (q) { int aq = q > 0 ? q : -q; if (q * side < 0 && aq != 6 && aq != 1 && aq != 7 && VV[aq] > best) best = VV[aq]; break; }
+            }
+        }
+    } else if (k == 4) {
+        for (int i = 0; i < NMN[s]; i++)
+            if (b[NM[s][i][0]] == 0) { int q = b[NM[s][i][1]], aq = q > 0 ? q : -q; if (q * side < 0 && aq != 1 && aq != 7 && VV[aq] > best) best = VV[aq]; }
+    } else if (k == 3) {
+        for (int i = 0; i < EMN[s]; i++)
+            if (b[EM[s][i][0]] == 0 && b[EM[s][i][1]] == 0) { int q = b[EM[s][i][2]], aq = q > 0 ? q : -q; if (q * side < 0 && aq != 1 && aq != 7 && VV[aq] > best) best = VV[aq]; }
+    }
+    return best;
+}
+/* 조용한 수 m(a→t)이 받침 · 멱을 바꿔 (1) 내 포 · 마 · 상이 비싼 말(마 이상)을 새로 노리게 되거나
+   (2) 상대 포 · 마 · 상의 노림을 막으면 1. 움직인 두 칸과 같은 줄의 포, 근처 마 · 상만 본다 */
+static int quiet_tactic(int8_t *b, int m, int side) {
+    int a = m / 90, t = m % 90;
+    if (a == t || b[t] != 0) return 0;
+    int cand[48], nc = 0;
+    for (int e = 0; e < 2; e++) {
+        int sq = e ? t : a, f = sq % 9, r = sq / 9;
+        for (int x = 0; x < 9; x++) { int s2 = r * 9 + x; int k = b[s2] > 0 ? b[s2] : -b[s2]; if (k == 6 && s2 != a) cand[nc++] = s2; }
+        for (int y = 0; y < 10; y++) { int s2 = y * 9 + f; int k = b[s2] > 0 ? b[s2] : -b[s2]; if (k == 6 && s2 != a && y != r) cand[nc++] = s2; }
+        for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) {   /* 마 · 상은 멱이 이 칸이면 3칸 안 */
+            int x = f + dx, y = r + dy;
+            if (x < 0 || x > 8 || y < 0 || y > 9 || (dx == 0 && dy == 0)) continue;
+            int s2 = y * 9 + x, k = b[s2] > 0 ? b[s2] : -b[s2];
+            if ((k == 4 && (dx * dx + dy * dy) == 1) || (k == 3 && (dx * dx + dy * dy) <= 5)) { if (s2 != a && nc < 46) cand[nc++] = s2; }
+        }
+    }
+    int before[48];
+    for (int i = 0; i < nc; i++) before[i] = piece_threat(b, cand[i]);
+    int pc = b[a], k0 = pc > 0 ? pc : -pc, mb = (k0 >= 3 && k0 <= 6 && k0 != 5) ? piece_threat(b, a) : 0;
+    b[t] = pc; b[a] = 0;
+    int res = 0;
+    if (k0 == 3 || k0 == 4 || k0 == 6) { int ma = piece_threat(b, t); if (ma > mb && ma >= 250) res = 1; }
+    for (int i = 0; i < nc && !res; i++) {
+        int c = cand[i], af = piece_threat(b, c), mine = (b[c] > 0) == (side > 0);
+        if (mine ? (af > before[i] && af >= 250) : (af < before[i] && before[i] >= 250)) res = 1;
+    }
+    b[a] = pc; b[t] = 0;
+    return res;
 }
 #endif
 
@@ -1132,6 +1189,13 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             && !SEE_GE(board, m, cap ? -TV(9, 100) * depth : -TV(10, 30) * depth * depth))
             continue;
 #endif
+        int tac = 0;   /* P_SCR: -1 = 아직 안 셈 (버리거나 줄이려 할 때만 셈) */
+#if P_SCR
+        if (legal > 0 && cap == 0 && !chk && ply > 0 && depth >= 2 && a != b) tac = -1;
+#define TACF() (tac < 0 ? (tac = quiet_tactic(board, m, side)) : tac)
+#else
+#define TACF() 0
+#endif
         /* 늦은 수 가지치기 · 헛수 가지치기 */
         if (legal > 0 && !ispv && !chk && !weak && ply > 0 && cap == 0 && best > -MATE + 300
             && m != KIL[ply][0] && m != KIL[ply][1]) {
@@ -1148,17 +1212,17 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #elif P_LMPI
             if (depth <= 4 && legal >= (3 + depth * depth) * (improving ? 3 : 2) / 3) continue;
 #else
-            if (depth <= TV(16, 4) && legal >= TV(11, 3) + depth * depth) continue;
+            if (depth <= TV(16, 4) && legal >= TV(11, 3) + depth * depth && !TACF()) continue;
 #endif
 #if P_FUT
             if (depth <= 6 && sev + 100 + 100 * depth <= alpha) continue;
 #elif P_FUTM
             if (depth <= 5 && sev + (depth <= 3 ? 120 * depth : 150 + 120 * depth) <= alpha) continue;
 #else
-            if (depth <= TV(17, 3) && sev + TV(12, 120) * depth <= alpha) continue;
+            if (depth <= TV(17, 3) && sev + TV(12, 120) * depth <= alpha && !TACF()) continue;
 #endif
 #if P_HP
-            if (depth <= 3 && x < -TV(13, 150) * depth && m != cm) continue;
+            if (depth <= 3 && x < -TV(13, 150) * depth && m != cm && !TACF()) continue;
 #endif
 #ifdef DBG_HIS
             { int bkt = x < -100000 ? 0 : x < -10000 ? 1 : x < -1000 ? 2 : x < -100 ? 3 : x < 0 ? 4 : x < 100 ? 5 : x < 1000 ? 6 : x < 10000 ? 7 : x < 100000 ? 8 : 9; DBGH[depth < 4 ? 0 : 1][bkt]++; }
@@ -1214,6 +1278,12 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
                 if (m == KIL[ply][0] || m == KIL[ply][1]) red -= 1;
                 if (ply == 0 && ROOT[m] > 150000) red -= 1;   /* 직감 15%+ 수는 깊게 */
                 if (weak || kmild) red -= 1;
+#if P_SCR
+                if (red > 0 && tac != 0) {   /* 받침 · 멱 수는 덜 줄임 (판은 이미 둔 뒤라 잠깐 되돌려 셈) */
+                    if (tac < 0) { board[a] = pc; board[b] = 0; tac = quiet_tactic(board, m, side); board[b] = pc; board[a] = 0; }
+                    if (tac) red -= 1;
+                }
+#endif
 #if P_LMRH
                 if (!ispv && !improving) red += 1;
                 if (x < -100 && m != cm) red += 1;
