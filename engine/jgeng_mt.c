@@ -7,7 +7,6 @@
 #include <string.h>
 #include <time.h>
 #include "jgtables.h"
-#include "learned.h"   /* 2026-12-22 배운 표(늦은 수 버리기 · 줄이기, 그만 읽기) — scratch_v/dbg/mkheader.py 가 만듦 */
 
 #define MATE 30000
 #define INF 32000
@@ -18,7 +17,7 @@ int TUNE[64], TUNE_SET[64];
 #define TV(i, d) (TUNE_SET[i] ? TUNE[i] : (d))
 #else
 #ifdef TUNED   /* 2026-12-14 GitHub SPSA 4만 쌍 조율값(theta_avg) — 최신 FSF 상대 8.3%→10.3% */
-static const int TUNED_V[64] = {64, 99, 8, 301, 152, 3, 4, 211, 3, 114, 31, 3, 118, 139, 99, 18, 5, 3, 0, 100, 0, 6, 100, 0, 0, 1, 8000, 1};   /* 28번부터는 배운 표(0 = 끔) */
+static const int TUNED_V[64] = {64, 99, 8, 301, 152, 3, 4, 211, 3, 114, 31, 3, 118, 139, 99, 18, 5, 3, 0, 100, 0, 6, 100, 0, 0, 1, 8000, 1, 0, 0, 0, 0};
 #define TV(i, d) (TUNED_V[i])
 #else
 #define TV(i, d) (d)
@@ -165,9 +164,6 @@ static int DONE_GEN = 0;      /* 같이 씀: 본 일꾼이 끝낸 판 번호 */
 #endif
 #ifndef P_ROOT
 #define P_ROOT 0      /* 루트 줄여 읽기 약하게: 1 = 루트는 안 줄임, 2 = 절반만 (2026-12-13 묶임 국면 e4e5 놓침) */
-#endif
-#ifndef P_SCR
-#define P_SCR 0       /* 2026-12-21 장기 전용: 포 받침 · 마 · 상 멱을 바꿔 새로 노리거나 막는 조용한 수는 덜 버리고 덜 줄임 */
 #endif
 #ifndef P_HP
 #define P_HP 0        /* 기록 가지치기: 얕은 곳에서 기록이 아주 나쁜 조용한 수 버림 */
@@ -345,60 +341,6 @@ static int king_danger(const int8_t *board, int side, const int *ks) {
 }
 #endif
 
-#if P_SCR
-/* s 칸의 포 · 마 · 상이 노리는 가장 비싼 상대 말 값 (궁 · 졸 · 포는 뺌) */
-static int piece_threat(const int8_t *b, int s) {
-    int p = b[s], side = p > 0 ? 1 : -1, k = p > 0 ? p : -p, best = 0;
-    if (k == 6) {
-        for (int d = 0; d < NDIR[s]; d++) {
-            int screen = 0;
-            for (int i = 0; i < RAYN[s][d]; i++) {
-                int q = b[RAYS[s][d][i]];
-                if (!screen) { if (q) { if (q == 6 || q == -6) break; screen = 1; } continue; }
-                if (q) { int aq = q > 0 ? q : -q; if (q * side < 0 && aq != 6 && aq != 1 && aq != 7 && VV[aq] > best) best = VV[aq]; break; }
-            }
-        }
-    } else if (k == 4) {
-        for (int i = 0; i < NMN[s]; i++)
-            if (b[NM[s][i][0]] == 0) { int q = b[NM[s][i][1]], aq = q > 0 ? q : -q; if (q * side < 0 && aq != 1 && aq != 7 && VV[aq] > best) best = VV[aq]; }
-    } else if (k == 3) {
-        for (int i = 0; i < EMN[s]; i++)
-            if (b[EM[s][i][0]] == 0 && b[EM[s][i][1]] == 0) { int q = b[EM[s][i][2]], aq = q > 0 ? q : -q; if (q * side < 0 && aq != 1 && aq != 7 && VV[aq] > best) best = VV[aq]; }
-    }
-    return best;
-}
-/* 조용한 수 m(a→t)이 받침 · 멱을 바꿔 (1) 내 포 · 마 · 상이 비싼 말(마 이상)을 새로 노리게 되거나
-   (2) 상대 포 · 마 · 상의 노림을 막으면 1. 움직인 두 칸과 같은 줄의 포, 근처 마 · 상만 본다 */
-static int quiet_tactic(int8_t *b, int m, int side) {
-    int a = m / 90, t = m % 90;
-    if (a == t || b[t] != 0) return 0;
-    int cand[48], nc = 0;
-    for (int e = 0; e < 2; e++) {
-        int sq = e ? t : a, f = sq % 9, r = sq / 9;
-        for (int x = 0; x < 9; x++) { int s2 = r * 9 + x; int k = b[s2] > 0 ? b[s2] : -b[s2]; if (k == 6 && s2 != a) cand[nc++] = s2; }
-        for (int y = 0; y < 10; y++) { int s2 = y * 9 + f; int k = b[s2] > 0 ? b[s2] : -b[s2]; if (k == 6 && s2 != a && y != r) cand[nc++] = s2; }
-        for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) {   /* 마 · 상은 멱이 이 칸이면 3칸 안 */
-            int x = f + dx, y = r + dy;
-            if (x < 0 || x > 8 || y < 0 || y > 9 || (dx == 0 && dy == 0)) continue;
-            int s2 = y * 9 + x, k = b[s2] > 0 ? b[s2] : -b[s2];
-            if ((k == 4 && (dx * dx + dy * dy) == 1) || (k == 3 && (dx * dx + dy * dy) <= 5)) { if (s2 != a && nc < 46) cand[nc++] = s2; }
-        }
-    }
-    int before[48];
-    for (int i = 0; i < nc; i++) before[i] = piece_threat(b, cand[i]);
-    int pc = b[a], k0 = pc > 0 ? pc : -pc, mb = (k0 >= 3 && k0 <= 6 && k0 != 5) ? piece_threat(b, a) : 0;
-    b[t] = pc; b[a] = 0;
-    int res = 0;
-    if (k0 == 3 || k0 == 4 || k0 == 6) { int ma = piece_threat(b, t); if (ma > mb && ma >= 250) res = 1; }
-    for (int i = 0; i < nc && !res; i++) {
-        int c = cand[i], af = piece_threat(b, c), mine = (b[c] > 0) == (side > 0);
-        if (mine ? (af > before[i] && af >= 250) : (af < before[i] && before[i] >= 250)) res = 1;
-    }
-    b[a] = pc; b[t] = 0;
-    return res;
-}
-#endif
-
 static int in_check(const int8_t *board, int side, const int *ks) {
     int k = side == 1 ? ks[0] : ks[1];
     if (k < 0) return 1;
@@ -515,6 +457,25 @@ static int gen_moves(const int8_t *board, int side, const int *ks, int *out, int
 static inline uint64_t tt_pack(int m, int depth, int flag, int score) {
     uint64_t mm = m >= 0 ? (uint64_t)m : 8191;
     return mm | ((uint64_t)(depth < 127 ? depth : 127) << 13) | ((uint64_t)flag << 20) | ((uint64_t)(score + 65536) << 22);
+}
+/* 2026-12-22 묶음 1: 기억표 두 칸 + 나이(39~44 비트). 같은 국면 칸을 찾고, 없으면 얕고 오래된 칸을 내줌 (TV43 = 0 이면 예전처럼 한 칸) */
+static int TTAGE = 0;          /* 수를 둘 때마다 +1 (본 일꾼만) */
+#define TT_SCORE(d) ((int)(((d) >> 22) & 0x1FFFF) - 65536)
+#define TT_DEPTH(d) ((int)(((d) >> 13) & 127))
+#define TT_OLD(d) ((TTAGE - (int)((d) >> 39)) & 63)
+static inline uint64_t tt_slot(uint64_t key) {
+    uint64_t i = key & TT_MASK;
+    if (!TV(43, 0)) return i;
+    uint64_t d0 = TD[i], d1 = TD[i ^ 1];
+    if ((TK[i] ^ d0) == key) return i;
+    if ((TK[i ^ 1] ^ d1) == key) return i ^ 1;
+    if (!d0) return i;
+    if (!d1) return i ^ 1;
+    return TT_DEPTH(d0) - 8 * TT_OLD(d0) <= TT_DEPTH(d1) - 8 * TT_OLD(d1) ? i : i ^ 1;
+}
+static inline void tt_put(uint64_t i, uint64_t key, uint64_t d) {
+    if (TV(43, 0)) d |= (uint64_t)(TTAGE & 63) << 39;
+    TD[i] = d; TK[i] = key ^ d;
 }
 
 static inline int tick(void) {
@@ -813,22 +774,27 @@ static int qsearch(int8_t *board, int *ks, int side, uint64_t key, int ev, int a
     if (ply >= MAXPLY - 1) return nn_eval(ply, side, board);
 #if F_QTT
     /* 정지 탐색도 치환표를 봄(깊이 0 칸) */
-    uint64_t qidx = key & TT_MASK, qdata = TD[qidx];
-    int qttm = -1, old_alpha = alpha;
+    uint64_t qidx = tt_slot(key), qdata = TD[qidx];
+    int qttm = -1, old_alpha = alpha, qf = -1, qsc = 0;
     if ((TK[qidx] ^ qdata) == key) {
         qttm = (int)(qdata & 8191);
         if (qttm == 8191) qttm = -1;
         int f = (int)((qdata >> 20) & 3);
-        int sc = (int)(int64_t)(qdata >> 22) - 65536;
+        int sc = TT_SCORE(qdata);
         if (sc > MATE - 300) sc -= ply;
         else if (sc < -MATE + 300) sc += ply;
         if (f == 0 || (f == 1 && sc >= beta) || (f == 2 && sc <= alpha)) return sc;
+        qf = f; qsc = sc;
     }
 #endif
     int chk = in_check(board, side, ks);
     int best = -INF;
     if (!chk) {
         best = nn_eval_c(ply, side, key, board);
+#if F_QTT
+        /* 기억해 둔 점수가 한쪽으로 더 믿을 만하면(최소 이만큼 / 많아야 이만큼) 그 점수로 */
+        if (TV(40, 0) && iabs(qsc) < MATE - 300 && ((qf == 1 && qsc > best) || (qf == 2 && qsc < best))) best = qsc;
+#endif
         if (best >= beta) return best;
         if (best > alpha) alpha = best;
     }
@@ -903,14 +869,15 @@ static int qsearch(int8_t *board, int *ks, int side, uint64_t key, int ev, int a
     if (chk && legal == 0) return -MATE + ply;
 #if F_QTT
     /* 다른 국면의 깊은 칸은 덮어쓰지 않음 */
+    qidx = tt_slot(key);
     uint64_t od = TD[qidx];
-    if (best > -INF && ((TK[qidx] ^ od) == key || ((od >> 13) & 127) == 0)) {
+    if (best > -INF && ((TK[qidx] ^ od) == key || TT_DEPTH(od) == 0 || (TV(43, 0) && TT_OLD(od) > 0))) {
+        if (TV(41, 0) && best <= old_alpha) bestm = qttm >= 0 ? qttm : (TV(41, 0) >= 2 ? -1 : bestm);
         int st = best;
         if (st > MATE - 300) st += ply;
         else if (st < -MATE + 300) st -= ply;
         uint64_t d = tt_pack(bestm, 0, best <= old_alpha ? 2 : (best >= beta ? 1 : 0), st);
-        TD[qidx] = d;
-        TK[qidx] = key ^ d;
+        tt_put(qidx, key, d);
     }
 #endif
     return best;
@@ -986,33 +953,6 @@ static const int LMR[64][64] = {
 int DBGH[2][10];
 int dbg(int i) { return DBGH[i / 10][i % 10]; }
 #endif
-/* ── 배운 표(2026-12-22): 줄이는 깊이를 무작위로 바꿔 가며 모은 실험 자료에서 뽑은 규칙 ──
-   늦은 조용한 수마다 '알파를 넘길 가망'을 셈해 (A) 두기 전에 버리고 (B) 둔 뒤 평가로 다시 보고 버리거나 줄임.
-   쉼 기준: 장기는 한수쉼이 합법이라, 둔 뒤 평가가 '그냥 쉬었을 때 평가'보다 나쁜 수는 볼 까닭이 거의 없음.
-   무게(LP_W)는 자료에서, '얼마나 조심할까'(놓침 하나를 몇 마디로 칠까)만 손잡이로 뺌:
-   TV28 켜기(1) · TV29 그만 읽기 단계(0 끔, 1~3) · TV30 둔 뒤 평가를 쓰기 시작하는 깊이 · TV31~36 조심 단계x100 (깊이 1 / 2 / 3-4 / 5-6 / 7-8 / 9+,
-   0~500, 음수면 그 깊이는 예전 규칙) · TV37 줄이는 양 % */
-struct LPX { float ta, tb; int useb; int8_t r[18]; };
-static struct LPX LPX_[10];
-static int LPX_ON = 0;
-static void lpx_setup(void) {
-    static const int ZN[10] = {0, 1, 2, 2, 3, 3, 4, 4, 5, 5};
-    int on = TV(28, 0);
-    if (on) for (int g = 0; g < 10; g++) {
-        int lv = TV(31 + ZN[g], 100), ub = g + 1 >= TV(30, 3), rs = TV(37, 100);
-        if (lv < 0) { LPX_[g].useb = -1; continue; }
-        if (lv > (LPLEV - 1) * 100) lv = (LPLEV - 1) * 100;
-        int k = lv / 100; if (k > LPLEV - 2) k = LPLEV - 2;
-        float f = (float)(lv - k * 100) * 0.01f;
-        const struct LPT *p = &LP_L[ub][g][k], *q = p + 1;
-        LPX_[g].ta = p->ta + (q->ta - p->ta) * f; LPX_[g].tb = p->tb + (q->tb - p->tb) * f; LPX_[g].useb = ub;
-        for (int i = 0; i < 18; i++) LPX_[g].r[i] = (int8_t)((p->r[i] + (q->r[i] - p->r[i]) * f) * (float)rs * 0.01f + 0.5f);
-    }
-    LPX_ON = on;
-}
-static inline float flog2(uint32_t v) { int k = 31 - __builtin_clz(v); return (float)k + (float)(v - (1u << k)) / (float)(1u << k); }
-static inline float fclip(int v, int lo, int hi) { return (float)(v < lo ? lo : (v > hi ? hi : v)) * 0.01f; }
-
 static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int depth, int alpha, int beta,
                    int ply, int can_null) {
     if (tick()) return 0;
@@ -1033,7 +973,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     if (chk && ply < MAXPLY - 10 && !TV(23, 0)) depth++;
     int cutn = CUTN[ply];
     if (depth <= 0 || ply >= MAXPLY - 4) return qsearch(board, ks, side, key, ev, alpha, beta, ply);
-    uint64_t idx = key & TT_MASK;
+    uint64_t idx = tt_slot(key);
     uint64_t data = TD[idx];
     int ttm = -1, tdep = -1, tf = -1, tsc = 0, excl = EXCL[ply];
     if ((TK[idx] ^ data) == key) {
@@ -1041,7 +981,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         if (ttm == 8191) ttm = -1;
         tdep = (int)((data >> 13) & 127);
         tf = (int)((data >> 20) & 3);
-        tsc = (int)(int64_t)(data >> 22) - 65536;
+        tsc = TT_SCORE(data);
         if (tsc > MATE - 300) tsc -= ply;
         else if (tsc < -MATE + 300) tsc += ply;
         if (ply > 0 && !excl && tdep >= depth) {
@@ -1054,8 +994,10 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     if (ttm < 0 && depth >= 4 && !excl) depth--;
 #endif
     int ispv = beta - alpha > 1;
-    int sev = 0, improving = 0, weak = 0, kmild = 0;   /* weak: 국면별로 가지치기를 약하게 할 마디 */
+    int sev = 0, evl = 0, improving = 0, weak = 0, kmild = 0;   /* evl: 기억 점수로 고친 평가(TV40), 가지치기 판단에만 */
+      /* weak: 국면별로 가지치기를 약하게 할 마디 */
     SEV[ply] = NOSEV;
+    if (TV(42, 0) && ply == 0 && !chk) SEV[0] = nn_eval_c(0, side, key, board);
 #if P_KS
     if (!chk && ply > 0 && depth <= 8 && king_danger(board, side, ks) >= KS_T) { if (KS_MILD) kmild = 1; else weak = 1; }
 #endif
@@ -1068,6 +1010,9 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #endif
         SEV[ply] = sev;
         improving = ply >= 2 && SEV[ply - 2] != NOSEV && sev > SEV[ply - 2];
+        if (TV(42, 0) && (ply < 2 || SEV[ply - 2] == NOSEV)) improving = ply < 4 || SEV[ply - 4] == NOSEV || sev > SEV[ply - 4];   /* 모르면 4수 전, 그것도 없으면 나아짐 */
+        evl = sev;
+        if (TV(40, 0) && !excl && iabs(tsc) < MATE - 300 && ((tf == 0) || (tf == 1 && tsc > sev) || (tf == 2 && tsc < sev))) evl = tsc;
 #if F_IMP
         int rfm = (improving ? 65 : 90) * depth;
 #elif P_RFP
@@ -1075,27 +1020,12 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #else
         int rfm = 90 * depth;
 #endif
-        int rfl = TV(29, 0);
-        if (rfl && depth <= 3 && !ispv && !weak && beta < MATE - 300 && beta > -MATE + 300) {   /* 쉬어도 이기나: 상대 차례로 본 점수(온도)까지 보고 그만 읽음 */
-            int xb = sev - beta;
-            if (xb >= 0) {
-                const float *w = LR_W[rfl - 1][depth - 1];   /* 0~7 재료, 8 문턱, 9·10 상대 차례 점수가 가장 좋을·나쁠 때의 몫 */
-                float z = w[0] + w[1] * fclip(xb, 0, 100) + w[2] * fclip(xb, 100, 400) + (improving ? w[3] : 0.0f) + (cutn ? w[4] : 0.0f);
-                if (z + w[9] < w[8]) {                       /* 가장 좋아도 안 되면 그냥 더 읽음 */
-                    if (z + w[10] >= w[8]) {                 /* 애매할 때만 상대 차례 점수를 셈 (쉼 읽기가 어차피 다시 씀) */
-                        int pv_ = -nn_eval_c(ply, -side, key ^ ZS, board) - beta;
-                        z += w[5] * fclip(pv_, -300, 0) + w[6] * fclip(pv_, 0, 100) + w[7] * fclip(pv_, 100, 300);
-                    } else z += w[10];
-                    if (z < w[8]) return sev;
-                }
-            }
-        } else
         /* 되돌림 가지치기: 얕은 곳에서 이미 크게 앞서 있으면 더 안 읽음 */
-        if (!ispv && !weak && depth <= (P_RFP ? TV(2, 8) : 6) && beta < MATE - 300 && beta > -MATE + 300 && sev - rfm >= beta)
-            return sev;
+        if (!ispv && !weak && depth <= (P_RFP ? TV(2, 8) : 6) && beta < MATE - 300 && beta > -MATE + 300 && evl - rfm >= beta)
+            return evl;
 #if P_RAZ
         /* 레이저링: 얕은데 크게 밀리면 잡기만 확인해 보고 그래도 못 미치면 끝 */
-        if (!ispv && !excl && !weak && depth <= 3 && alpha > -MATE + 300 && sev + TV(3, 300) + TV(4, 150) * depth * depth < alpha) {
+        if (!ispv && !excl && !weak && depth <= 3 && alpha > -MATE + 300 && evl + TV(3, 300) + TV(4, 150) * depth * depth < alpha) {
             int v = qsearch(board, ks, side, key, ev, alpha - 1, alpha, ply);
             if (CNT[1]) return 0;
             if (v < alpha) return v;
@@ -1103,7 +1033,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #endif
     }
     (void)improving;
-    if (can_null && !excl && ply > 0 && !chk && depth >= 3 && beta < MATE - 300 && sev >= beta) {
+    if (can_null && !excl && ply > 0 && !chk && depth >= 3 && beta < MATE - 300 && evl >= beta) {
 #if P_NMP
         int r = 3 + depth / 3 + ((sev - beta) / 200 < 3 ? (sev - beta) / 200 : 3);
 #elif P_NMPA
@@ -1216,16 +1146,6 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     if (!chk && ply > 0 && depth <= 6) for (int q = 0; q < 90; q++) npc += board[q] != 0;
     else npc = 20;
 #endif
-    /* 배운 표: 이 마디에서 쓸지, 마디 공통 재료는 미리 셈 */
-    int lpon = LPX_ON && !ispv && !chk && !weak && ply > 0 && alpha > -MATE + 300 && beta < MATE - 300, pvok = 0, pvv = 0;
-    const struct LPX *lx = &LPX_[depth > 10 ? 9 : depth - 1]; const struct LPW *lr = &LP_W[depth > 10 ? 9 : depth - 1]; const float *lb = lr->bb; float la0 = 0.0f, lb0 = 0.0f;
-    if (lpon && lx->useb < 0) lpon = 0;   /* 이 깊이는 예전 규칙 */
-    if (lpon) {
-        if (!lx->useb) lb = lr->bn;
-        float f1 = fclip(sev - alpha, -400, 0), f2 = fclip(sev - alpha, 0, 300);
-        la0 = lr->a[0] + lr->a[1] * f1 + lr->a[2] * f2 + (improving ? lr->a[8] : 0.0f) + (cutn ? lr->a[9] : 0.0f);
-        lb0 = lb[0] + lb[1] * f1 + lb[2] * f2 + (improving ? lb[8] : 0.0f) + (cutn ? lb[9] : 0.0f);
-    }
     for (int i = 0; i < n; i++) {
         int bi = i;
         for (int j = i + 1; j < n; j++)
@@ -1242,30 +1162,8 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             && !SEE_GE(board, m, cap ? -TV(9, 100) * depth : -TV(10, 30) * depth * depth))
             continue;
 #endif
-        int tac = 0;   /* P_SCR: -1 = 아직 안 셈 (버리거나 줄이려 할 때만 셈) */
-#if P_SCR
-        if (legal > 0 && cap == 0 && !chk && ply > 0 && depth >= 2 && a != b) tac = -1;
-#define TACF() (tac < 0 ? (tac = quiet_tactic(board, m, side)) : tac)
-#else
-#define TACF() 0
-#endif
-        int lpz = 0, lred = 0; float lzb = 0.0f;
-        if (lpon && legal > 0 && cap == 0 && a != b && m != ttm && best > -MATE + 300) {
-            /* (A) 두기 전: 형세 · 순서 · 기록만으로 가망이 없으면 버림. 자리 재료(잡히는 자리 · 도망)는 그래도 애매할 때만 셈 */
-            int kl = m == KIL[ply][0] || m == KIL[ply][1], hv = x < 0 ? -x : x;
-            float fi = flog2((uint32_t)i + 1), hl = flog2((uint32_t)(hv > 200000 ? 200000 : hv) + 1) * 0.2f, hn = x < 0 ? -hl : 0.0f, hp = x > 0 ? hl : 0.0f;
-            float za = la0 + lr->a[3] * fi + lr->a[4] * hn + lr->a[5] * hp + (kl ? lr->a[6] : 0.0f) + (m == cm ? lr->a[7] : 0.0f);
-            if (za + lr->amax < lx->ta) continue;
-            int s0 = SEE_GE(board, m, 0), fl = attacked(board, a, -side);
-            za += (s0 ? lr->a[10] : 0.0f) + (fl ? lr->a[11] : 0.0f) + (s0 && fl ? lr->a[12] : 0.0f);
-            if (za < lx->ta) continue;
-            lzb = lb0 + lb[3] * fi + lb[4] * hn + lb[5] * hp + (kl ? lb[6] : 0.0f) + (m == cm ? lb[7] : 0.0f)
-                + (s0 ? lb[10] : 0.0f) + (fl ? lb[11] : 0.0f) + (s0 && fl ? lb[12] : 0.0f);
-            if (lx->useb && !pvok) { pvv = -nn_eval_c(ply, -side, key ^ ZS, board) - alpha; pvok = 1; }   /* 쉼 기준 */
-            lpz = 1;
-        }
         /* 늦은 수 가지치기 · 헛수 가지치기 */
-        if (!lpz && legal > 0 && !ispv && !chk && !weak && ply > 0 && cap == 0 && best > -MATE + 300
+        if (legal > 0 && !ispv && !chk && !weak && ply > 0 && cap == 0 && best > -MATE + 300
             && m != KIL[ply][0] && m != KIL[ply][1]) {
 #if P_PHS
             if (npc <= 10 && depth >= 2) goto no_prune;           /* 종반: 얕은 끝 말고는 버리지 않음 */
@@ -1280,17 +1178,17 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #elif P_LMPI
             if (depth <= 4 && legal >= (3 + depth * depth) * (improving ? 3 : 2) / 3) continue;
 #else
-            if (depth <= TV(16, 4) && legal >= TV(11, 3) + depth * depth && !TACF()) continue;
+            if (depth <= TV(16, 4) && legal >= TV(11, 3) + depth * depth) continue;
 #endif
 #if P_FUT
             if (depth <= 6 && sev + 100 + 100 * depth <= alpha) continue;
 #elif P_FUTM
             if (depth <= 5 && sev + (depth <= 3 ? 120 * depth : 150 + 120 * depth) <= alpha) continue;
 #else
-            if (depth <= TV(17, 3) && sev + TV(12, 120) * depth <= alpha && !TACF()) continue;
+            if (depth <= TV(17, 3) && sev + TV(12, 120) * depth <= alpha) continue;
 #endif
 #if P_HP
-            if (depth <= 3 && x < -TV(13, 150) * depth && m != cm && !TACF()) continue;
+            if (depth <= 3 && x < -TV(13, 150) * depth && m != cm) continue;
 #endif
 #ifdef DBG_HIS
             { int bkt = x < -100000 ? 0 : x < -10000 ? 1 : x < -1000 ? 2 : x < -100 ? 3 : x < 0 ? 4 : x < 100 ? 5 : x < 1000 ? 6 : x < 10000 ? 7 : x < 100000 ? 8 : 9; DBGH[depth < 4 ? 0 : 1][bkt]++; }
@@ -1327,16 +1225,6 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         } else {
             acc_copy(ply);
         }
-        if (lpz) {   /* (B) 둔 뒤: 평가와 쉼 기준으로 다시 보고 버리거나, 얼마나 줄일지 정함 (평가는 기억표에 남아 아래 마디가 다시 씀) */
-            if (in_check(board, -side, ks)) lzb += lb[13];
-            if (lx->useb) {
-                int cs = -nn_eval_c(ply + 1, -side, nk, board) - alpha, g = cs - pvv;
-                lzb += lb[14] * fclip(cs, -300, 0) + lb[15] * fclip(cs, 0, 200) + lb[16] * fclip(g, -200, 0) + lb[17] * fclip(g, 0, 200);
-            }
-            if (lzb < lx->tb) { board[a] = pc; board[b] = 0; if (pc == side) ks[ki] = a; continue; }
-            int zi = (int)((lzb + 8.5f) * 2.0f); if (zi < 0) zi = 0; if (zi > 17) zi = 17;
-            lred = lx->r[zi]; if (lred > 0 && depth > 11) lred += (depth - 11) / 3;
-        }
         int quiet = cap == 0, sc, ext = m == ttm ? sext : 0;
         /* 적진 잡기 연장(2026-12-14, 우리 것): 차·포·마가 상대 진영 세 줄 안에서 잡으면 한 수 더 읽음
            — 포는 다리가 없으면 못 돌아오고, 깊이 들어가 잡은 말이 갇히는지 끝까지 확인. 켜기 = TV(20,1) */
@@ -1350,20 +1238,12 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext, -beta, -alpha, ply + 1, 1);
         } else {
             int red = 0;
-            if (lpz) {
-                red = lred > depth - 2 ? depth - 2 : lred; if (red < 0) red = 0;
-            } else if (depth >= 3 && legal >= 2 && quiet && !chk) {
+            if (depth >= 3 && legal >= 2 && quiet && !chk) {
                 red = (LMR[depth < 63 ? depth : 63][legal + 1 < 63 ? legal + 1 : 63] * TV(14, 100) + 50) / 100;
                 if (ispv) red -= 1;
                 if (m == KIL[ply][0] || m == KIL[ply][1]) red -= 1;
                 if (ply == 0 && ROOT[m] > 150000) red -= 1;   /* 직감 15%+ 수는 깊게 */
                 if (weak || kmild) red -= 1;
-#if P_SCR
-                if (red > 0 && tac != 0) {   /* 받침 · 멱 수는 덜 줄임 (판은 이미 둔 뒤라 잠깐 되돌려 셈) */
-                    if (tac < 0) { board[a] = pc; board[b] = 0; tac = quiet_tactic(board, m, side); board[b] = pc; board[a] = 0; }
-                    if (tac) red -= 1;
-                }
-#endif
 #if P_LMRH
                 if (!ispv && !improving) red += 1;
                 if (x < -100 && m != cm) red += 1;
@@ -1461,9 +1341,18 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     int st = best;
     if (st > MATE - 300) st += ply;
     else if (st < -MATE + 300) st -= ply;
+    if (TV(41, 0) && best <= old_alpha) bestm = ttm >= 0 ? ttm : (TV(41, 0) >= 2 ? -1 : bestm);
     uint64_t d = tt_pack(bestm, depth, best <= old_alpha ? 2 : (best >= beta ? 1 : 0), st);
-    TD[idx] = d;
-    TK[idx] = key ^ d;
+    if (TV(43, 0)) {
+        idx = tt_slot(key);
+        uint64_t od = TD[idx];
+        if ((TK[idx] ^ od) == key && !(best > old_alpha && best < beta) && depth <= TT_DEPTH(od) - 4 && TT_OLD(od) == 0) {   /* 같은 국면의 훨씬 깊은 기억은 지키고 수만 새로 */
+            if (bestm < 0) return best;
+            d = (od & ~(uint64_t)8191) | (uint64_t)bestm;
+            d &= ((uint64_t)1 << 39) - 1;
+        }
+    }
+    tt_put(idx, key, d);
     return best;
 }
 
@@ -1510,8 +1399,8 @@ static const int SKIP_SIZE[20] = {1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4
 static const int SKIP_PHASE[20] = {0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 6, 7};
 
 void jg_search(const int8_t *board, int side, int ms, int nodes, const int32_t *prior, int *out) {
-    lpx_setup();
     int hidx = T->helper ? (T->helper - 1) % 20 : -1;
+    if (!T->helper) TTAGE = (TTAGE + 1) & 63;
     if (T->helper) { ms = ms * 4 + 2000; nodes = 0; }   /* 도우미는 본 일꾼이 끝낼 때까지(안전용 한도만) */
     setup(board, side);
     if (prior) memcpy(ROOT, prior, sizeof ROOT); else memset(ROOT, 0, sizeof ROOT);
