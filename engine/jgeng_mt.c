@@ -1199,6 +1199,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     /* 배운 표: 이 마디에서 쓸지, 마디 공통 재료는 미리 셈 */
     int lps = TV(28, 0), lpon = lps > 0 && !ispv && !chk && !weak && ply > 0 && alpha > -MATE + 300 && beta < MATE - 300, pvok = 0, pvv = 0;
     const struct LPR *lr = 0; float la0 = 0.0f, lb0 = 0.0f;
+    if (lpon && LP_T[lps - 1][depth > 10 ? 9 : depth - 1].useb < 0) lpon = 0;   /* 이 깊이는 예전 규칙을 그대로 씀 */
     if (lpon) {
         lr = &LP_T[lps - 1][depth > 10 ? 9 : depth - 1];
         float f1 = fclip(sev - alpha, -400, 0), f2 = fclip(sev - alpha, 0, 300);
