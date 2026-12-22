@@ -14,11 +14,11 @@
 #define MAXPLY 64
 /* 조율용 숫자(2026-12-13 SPSA): TUNABLE 빌드에서만 바깥에서 바꿈, 아니면 기본값 그대로 */
 #ifdef TUNABLE
-int TUNE[32], TUNE_SET[32];
+int TUNE[64], TUNE_SET[64];
 #define TV(i, d) (TUNE_SET[i] ? TUNE[i] : (d))
 #else
 #ifdef TUNED   /* 2026-12-14 GitHub SPSA 4만 쌍 조율값(theta_avg) — 최신 FSF 상대 8.3%→10.3% */
-static const int TUNED_V[32] = {64, 99, 8, 301, 152, 3, 4, 211, 3, 114, 31, 3, 118, 139, 99, 18, 5, 3, 0, 100, 0, 6, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+static const int TUNED_V[64] = {64, 99, 8, 301, 152, 3, 4, 211, 3, 114, 31, 3, 118, 139, 99, 18, 5, 3, 0, 100, 0, 6, 100, 0, 0, 1, 8000, 1};   /* 28번부터는 배운 표(0 = 끔) */
 #define TV(i, d) (TUNED_V[i])
 #else
 #define TV(i, d) (d)
@@ -989,7 +989,27 @@ int dbg(int i) { return DBGH[i / 10][i % 10]; }
 /* ── 배운 표(2026-12-22): 줄이는 깊이를 무작위로 바꿔 가며 모은 실험 자료에서 뽑은 규칙 ──
    늦은 조용한 수마다 '알파를 넘길 가망'을 셈해 (A) 두기 전에 버리고 (B) 둔 뒤 평가로 다시 보고 버리거나 줄임.
    쉼 기준: 장기는 한수쉼이 합법이라, 둔 뒤 평가가 '그냥 쉬었을 때 평가'보다 나쁜 수는 볼 까닭이 거의 없음.
-   켜기 = TV(28, 묶음 번호 1~), 그만 읽기(쉬어도 이기나) = TV(29, 묶음 번호 1~). 0 이면 예전과 똑같음 */
+   무게(LP_W)는 자료에서, '얼마나 조심할까'(놓침 하나를 몇 마디로 칠까)만 손잡이로 뺌:
+   TV28 켜기(1) · TV29 그만 읽기 단계(0 끔, 1~3) · TV30 둔 뒤 평가를 쓰기 시작하는 깊이 · TV31~36 조심 단계x100 (깊이 1 / 2 / 3-4 / 5-6 / 7-8 / 9+,
+   0~500, 음수면 그 깊이는 예전 규칙) · TV37 줄이는 양 % */
+struct LPX { float ta, tb; int useb; int8_t r[18]; };
+static struct LPX LPX_[10];
+static int LPX_ON = 0;
+static void lpx_setup(void) {
+    static const int ZN[10] = {0, 1, 2, 2, 3, 3, 4, 4, 5, 5};
+    int on = TV(28, 0);
+    if (on) for (int g = 0; g < 10; g++) {
+        int lv = TV(31 + ZN[g], 100), ub = g + 1 >= TV(30, 3), rs = TV(37, 100);
+        if (lv < 0) { LPX_[g].useb = -1; continue; }
+        if (lv > (LPLEV - 1) * 100) lv = (LPLEV - 1) * 100;
+        int k = lv / 100; if (k > LPLEV - 2) k = LPLEV - 2;
+        float f = (float)(lv - k * 100) * 0.01f;
+        const struct LPT *p = &LP_L[ub][g][k], *q = p + 1;
+        LPX_[g].ta = p->ta + (q->ta - p->ta) * f; LPX_[g].tb = p->tb + (q->tb - p->tb) * f; LPX_[g].useb = ub;
+        for (int i = 0; i < 18; i++) LPX_[g].r[i] = (int8_t)((p->r[i] + (q->r[i] - p->r[i]) * f) * (float)rs * 0.01f + 0.5f);
+    }
+    LPX_ON = on;
+}
 static inline float flog2(uint32_t v) { int k = 31 - __builtin_clz(v); return (float)k + (float)(v - (1u << k)) / (float)(1u << k); }
 static inline float fclip(int v, int lo, int hi) { return (float)(v < lo ? lo : (v > hi ? hi : v)) * 0.01f; }
 
@@ -1197,14 +1217,14 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     else npc = 20;
 #endif
     /* 배운 표: 이 마디에서 쓸지, 마디 공통 재료는 미리 셈 */
-    int lps = TV(28, 0), lpon = lps > 0 && !ispv && !chk && !weak && ply > 0 && alpha > -MATE + 300 && beta < MATE - 300, pvok = 0, pvv = 0;
-    const struct LPR *lr = 0; float la0 = 0.0f, lb0 = 0.0f;
-    if (lpon && LP_T[lps - 1][depth > 10 ? 9 : depth - 1].useb < 0) lpon = 0;   /* 이 깊이는 예전 규칙을 그대로 씀 */
+    int lpon = LPX_ON && !ispv && !chk && !weak && ply > 0 && alpha > -MATE + 300 && beta < MATE - 300, pvok = 0, pvv = 0;
+    const struct LPX *lx = &LPX_[depth > 10 ? 9 : depth - 1]; const struct LPW *lr = &LP_W[depth > 10 ? 9 : depth - 1]; const float *lb = lr->bb; float la0 = 0.0f, lb0 = 0.0f;
+    if (lpon && lx->useb < 0) lpon = 0;   /* 이 깊이는 예전 규칙 */
     if (lpon) {
-        lr = &LP_T[lps - 1][depth > 10 ? 9 : depth - 1];
+        if (!lx->useb) lb = lr->bn;
         float f1 = fclip(sev - alpha, -400, 0), f2 = fclip(sev - alpha, 0, 300);
         la0 = lr->a[0] + lr->a[1] * f1 + lr->a[2] * f2 + (improving ? lr->a[8] : 0.0f) + (cutn ? lr->a[9] : 0.0f);
-        lb0 = lr->b[0] + lr->b[1] * f1 + lr->b[2] * f2 + (improving ? lr->b[8] : 0.0f) + (cutn ? lr->b[9] : 0.0f);
+        lb0 = lb[0] + lb[1] * f1 + lb[2] * f2 + (improving ? lb[8] : 0.0f) + (cutn ? lb[9] : 0.0f);
     }
     for (int i = 0; i < n; i++) {
         int bi = i;
@@ -1235,13 +1255,13 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             int kl = m == KIL[ply][0] || m == KIL[ply][1], hv = x < 0 ? -x : x;
             float fi = flog2((uint32_t)i + 1), hl = flog2((uint32_t)(hv > 200000 ? 200000 : hv) + 1) * 0.2f, hn = x < 0 ? -hl : 0.0f, hp = x > 0 ? hl : 0.0f;
             float za = la0 + lr->a[3] * fi + lr->a[4] * hn + lr->a[5] * hp + (kl ? lr->a[6] : 0.0f) + (m == cm ? lr->a[7] : 0.0f);
-            if (za + lr->amax < lr->ta) continue;
+            if (za + lr->amax < lx->ta) continue;
             int s0 = SEE_GE(board, m, 0), fl = attacked(board, a, -side);
             za += (s0 ? lr->a[10] : 0.0f) + (fl ? lr->a[11] : 0.0f) + (s0 && fl ? lr->a[12] : 0.0f);
-            if (za < lr->ta) continue;
-            lzb = lb0 + lr->b[3] * fi + lr->b[4] * hn + lr->b[5] * hp + (kl ? lr->b[6] : 0.0f) + (m == cm ? lr->b[7] : 0.0f)
-                + (s0 ? lr->b[10] : 0.0f) + (fl ? lr->b[11] : 0.0f) + (s0 && fl ? lr->b[12] : 0.0f);
-            if (lr->useb && !pvok) { pvv = -nn_eval_c(ply, -side, key ^ ZS, board) - alpha; pvok = 1; }   /* 쉼 기준 */
+            if (za < lx->ta) continue;
+            lzb = lb0 + lb[3] * fi + lb[4] * hn + lb[5] * hp + (kl ? lb[6] : 0.0f) + (m == cm ? lb[7] : 0.0f)
+                + (s0 ? lb[10] : 0.0f) + (fl ? lb[11] : 0.0f) + (s0 && fl ? lb[12] : 0.0f);
+            if (lx->useb && !pvok) { pvv = -nn_eval_c(ply, -side, key ^ ZS, board) - alpha; pvok = 1; }   /* 쉼 기준 */
             lpz = 1;
         }
         /* 늦은 수 가지치기 · 헛수 가지치기 */
@@ -1308,14 +1328,14 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             acc_copy(ply);
         }
         if (lpz) {   /* (B) 둔 뒤: 평가와 쉼 기준으로 다시 보고 버리거나, 얼마나 줄일지 정함 (평가는 기억표에 남아 아래 마디가 다시 씀) */
-            if (in_check(board, -side, ks)) lzb += lr->b[13];
-            if (lr->useb) {
+            if (in_check(board, -side, ks)) lzb += lb[13];
+            if (lx->useb) {
                 int cs = -nn_eval_c(ply + 1, -side, nk, board) - alpha, g = cs - pvv;
-                lzb += lr->b[14] * fclip(cs, -300, 0) + lr->b[15] * fclip(cs, 0, 200) + lr->b[16] * fclip(g, -200, 0) + lr->b[17] * fclip(g, 0, 200);
+                lzb += lb[14] * fclip(cs, -300, 0) + lb[15] * fclip(cs, 0, 200) + lb[16] * fclip(g, -200, 0) + lb[17] * fclip(g, 0, 200);
             }
-            if (lzb < lr->tb) { board[a] = pc; board[b] = 0; if (pc == side) ks[ki] = a; continue; }
+            if (lzb < lx->tb) { board[a] = pc; board[b] = 0; if (pc == side) ks[ki] = a; continue; }
             int zi = (int)((lzb + 8.5f) * 2.0f); if (zi < 0) zi = 0; if (zi > 17) zi = 17;
-            lred = lr->r[zi]; if (lred > 0 && depth > 11) lred += (depth - 11) / 3;
+            lred = lx->r[zi]; if (lred > 0 && depth > 11) lred += (depth - 11) / 3;
         }
         int quiet = cap == 0, sc, ext = m == ttm ? sext : 0;
         /* 적진 잡기 연장(2026-12-14, 우리 것): 차·포·마가 상대 진영 세 줄 안에서 잡으면 한 수 더 읽음
@@ -1490,6 +1510,7 @@ static const int SKIP_SIZE[20] = {1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4
 static const int SKIP_PHASE[20] = {0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 6, 7};
 
 void jg_search(const int8_t *board, int side, int ms, int nodes, const int32_t *prior, int *out) {
+    lpx_setup();
     int hidx = T->helper ? (T->helper - 1) % 20 : -1;
     if (T->helper) { ms = ms * 4 + 2000; nodes = 0; }   /* 도우미는 본 일꾼이 끝낼 때까지(안전용 한도만) */
     setup(board, side);

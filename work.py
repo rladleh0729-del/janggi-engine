@@ -30,6 +30,10 @@ P = [(0, "RFP_imp", 70, 30, 150, 10), (1, "RFP", 90, 40, 180, 12), (2, "RFP_dept
      (12, "FUT", 120, 60, 250, 15), (13, "HP", 150, 50, 400, 25), (14, "LMR_pct", 100, 60, 150, 8),
      (15, "ASP", 40, 15, 80, 6), (16, "LMP_depth", 4, 2, 7, 1), (17, "FUT_depth", 3, 2, 6, 1)]
 DEFAULT = [p[2] for p in P]
+# 배운 표 손잡이(2026-12-22) — spsa --lp 1 이면 앞의 옛 숫자는 그대로 두고(c=0) 이것들만 흔듦
+P_LP = [(i, n, d, d, d, 0) for i, n, d in ((18, "corr", 0), (19, "corr_lim", 100), (20, "deepcap", 0), (21, "deepcap_d", 6), (22, "soft", 100), (23, "nochk", 0), (24, "cutred", 0), (25, "grav", 1), (26, "histdiv", 8000), (27, "seesf", 1), (28, "LP_on", 1))] + [
+    (29, "RT", 0, 0, 0, 0), (30, "LP_evdepth", 3, 3, 3, 0), (31, "care1", 0, 0, 500, 60), (32, "care2", 50, 0, 500, 60), (33, "care34", 90, 0, 500, 60), (34, "care56", 180, 0, 500, 60),
+    (35, "care78", 240, 0, 500, 60), (36, "care9", 275, 0, 500, 60), (37, "LP_red", 100, 40, 180, 14)]
 ADJ_WIN, ADJ_DRAW = int(os.environ.get("JG_ADJ_WIN", 700)), int(os.environ.get("JG_ADJ_DRAW", 25))
 SETUPS = [("n", "b", "b", "n"), ("b", "n", "n", "b"), ("n", "b", "n", "b"), ("b", "n", "b", "n")]
 _E = {}
@@ -143,7 +147,7 @@ def play(pw, pb, start, first, nodes, sec):
 
 def mk(spec, key):
     if spec == "fsf": return Fsf()
-    net, size = None, ""
+    net, size = None, ("" if isinstance(spec, str) else os.environ.get("JG_SPSA_SIZE", ""))
     if isinstance(spec, str) and "@" in spec:   # "theta.json@새신경망.bin[@256]" = 그 신경망(nets/ 안), 256 = 큰 신경망 빌드
         parts = spec.split("@"); spec, net = parts[0], parts[1]; size = parts[2] if len(parts) > 2 else ""
     th = DEFAULT if spec == "default" else [int(round(x)) for x in (json.load(open(spec))["theta"] if isinstance(spec, str) else spec)]
@@ -165,6 +169,10 @@ def pair_job(a):
 
 
 def cmd_spsa(o):
+    global P
+    if o.lp:
+        ini = json.load(open(o.init))["theta"]; P = [(p[0], p[1], ini[p[0]], ini[p[0]], ini[p[0]], 0) for p in P] + [(p[0], p[1], ini[p[0]], min(p[3], ini[p[0]]), max(p[4], ini[p[0]]), p[5]) for p in P_LP]
+    os.environ["JG_SPSA_SIZE"] = o.size
     os.environ["JG_SPSA_NET"] = o.net   # 일꾼 프로세스(fork·spawn 모두)에 넘어감
     th = [float(x) for x in (json.load(open(o.init))["theta"] if o.init else DEFAULT)]
     lo = [p[3] for p in P]; hi = [p[4] for p in P]; c = [p[5] for p in P]
@@ -182,7 +190,7 @@ def cmd_spsa(o):
         dl = [rng.choice((-1, 1)) for _ in P]
         tp = [clip(i, rnd(th[i] + c[i] * dl[i])) for i in range(len(P))]
         tm = [clip(i, rnd(th[i] - c[i] * dl[i])) for i in range(len(P))]
-        return dl, (tp, tm, rng.randrange(1 << 30), rng.randint(2, 6), o.nodes, 0)
+        return dl, (tp, tm, rng.randrange(1 << 30), rng.randint(2, 6), o.nodes, o.tsec)
 
     n = os.cpu_count() or 4
     with Pool(n) as pool:
@@ -226,6 +234,7 @@ def cmd_match(o):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
+    ap.add_argument("--lp", type=int, default=0); ap.add_argument("--size", default=""); ap.add_argument("--tsec", type=float, default=0)   # 배운 표 조율: 손잡이만 / 빌드 이름표 / 한 수 시간
     ap.add_argument("mode"); ap.add_argument("--seed", type=int, default=0); ap.add_argument("--out", default="out")
     ap.add_argument("--minutes", type=float, default=5); ap.add_argument("--init", default="")
     ap.add_argument("--r", type=float, default=0.01); ap.add_argument("--nodes", type=int, default=60000)
