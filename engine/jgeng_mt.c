@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 #include "jgtables.h"
+#include "learned.h"   /* 2026-12-22 배운 표(늦은 수 버리기 · 줄이기, 그만 읽기) — scratch_v/dbg/mkheader.py 가 만듦 */
 
 #define MATE 30000
 #define INF 32000
@@ -985,6 +986,13 @@ static const int LMR[64][64] = {
 int DBGH[2][10];
 int dbg(int i) { return DBGH[i / 10][i % 10]; }
 #endif
+/* ── 배운 표(2026-12-22): 줄이는 깊이를 무작위로 바꿔 가며 모은 실험 자료에서 뽑은 규칙 ──
+   늦은 조용한 수마다 '알파를 넘길 가망'을 셈해 (A) 두기 전에 버리고 (B) 둔 뒤 평가로 다시 보고 버리거나 줄임.
+   쉼 기준: 장기는 한수쉼이 합법이라, 둔 뒤 평가가 '그냥 쉬었을 때 평가'보다 나쁜 수는 볼 까닭이 거의 없음.
+   켜기 = TV(28, 묶음 번호 1~), 그만 읽기(쉬어도 이기나) = TV(29, 묶음 번호 1~). 0 이면 예전과 똑같음 */
+static inline float flog2(uint32_t v) { int k = 31 - __builtin_clz(v); return (float)k + (float)(v - (1u << k)) / (float)(1u << k); }
+static inline float fclip(int v, int lo, int hi) { return (float)(v < lo ? lo : (v > hi ? hi : v)) * 0.01f; }
+
 static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int depth, int alpha, int beta,
                    int ply, int can_null) {
     if (tick()) return 0;
@@ -1047,6 +1055,21 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #else
         int rfm = 90 * depth;
 #endif
+        int rfl = TV(29, 0);
+        if (rfl && depth <= 3 && !ispv && !weak && beta < MATE - 300 && beta > -MATE + 300) {   /* 쉬어도 이기나: 상대 차례로 본 점수(온도)까지 보고 그만 읽음 */
+            int xb = sev - beta;
+            if (xb >= 0) {
+                const float *w = LR_W[rfl - 1][depth - 1];   /* 0~7 재료, 8 문턱, 9·10 상대 차례 점수가 가장 좋을·나쁠 때의 몫 */
+                float z = w[0] + w[1] * fclip(xb, 0, 100) + w[2] * fclip(xb, 100, 400) + (improving ? w[3] : 0.0f) + (cutn ? w[4] : 0.0f);
+                if (z + w[9] < w[8]) {                       /* 가장 좋아도 안 되면 그냥 더 읽음 */
+                    if (z + w[10] >= w[8]) {                 /* 애매할 때만 상대 차례 점수를 셈 (쉼 읽기가 어차피 다시 씀) */
+                        int pv_ = -nn_eval_c(ply, -side, key ^ ZS, board) - beta;
+                        z += w[5] * fclip(pv_, -300, 0) + w[6] * fclip(pv_, 0, 100) + w[7] * fclip(pv_, 100, 300);
+                    } else z += w[10];
+                    if (z < w[8]) return sev;
+                }
+            }
+        } else
         /* 되돌림 가지치기: 얕은 곳에서 이미 크게 앞서 있으면 더 안 읽음 */
         if (!ispv && !weak && depth <= (P_RFP ? TV(2, 8) : 6) && beta < MATE - 300 && beta > -MATE + 300 && sev - rfm >= beta)
             return sev;
@@ -1173,6 +1196,15 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     if (!chk && ply > 0 && depth <= 6) for (int q = 0; q < 90; q++) npc += board[q] != 0;
     else npc = 20;
 #endif
+    /* 배운 표: 이 마디에서 쓸지, 마디 공통 재료는 미리 셈 */
+    int lps = TV(28, 0), lpon = lps > 0 && !ispv && !chk && !weak && ply > 0 && alpha > -MATE + 300 && beta < MATE - 300, pvok = 0, pvv = 0;
+    const struct LPR *lr = 0; float la0 = 0.0f, lb0 = 0.0f;
+    if (lpon) {
+        lr = &LP_T[lps - 1][depth > 10 ? 9 : depth - 1];
+        float f1 = fclip(sev - alpha, -400, 0), f2 = fclip(sev - alpha, 0, 300);
+        la0 = lr->a[0] + lr->a[1] * f1 + lr->a[2] * f2 + (improving ? lr->a[8] : 0.0f) + (cutn ? lr->a[9] : 0.0f);
+        lb0 = lr->b[0] + lr->b[1] * f1 + lr->b[2] * f2 + (improving ? lr->b[8] : 0.0f) + (cutn ? lr->b[9] : 0.0f);
+    }
     for (int i = 0; i < n; i++) {
         int bi = i;
         for (int j = i + 1; j < n; j++)
@@ -1196,8 +1228,23 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #else
 #define TACF() 0
 #endif
+        int lpz = 0, lred = 0; float lzb = 0.0f;
+        if (lpon && legal > 0 && cap == 0 && a != b && m != ttm && best > -MATE + 300) {
+            /* (A) 두기 전: 형세 · 순서 · 기록만으로 가망이 없으면 버림. 자리 재료(잡히는 자리 · 도망)는 그래도 애매할 때만 셈 */
+            int kl = m == KIL[ply][0] || m == KIL[ply][1], hv = x < 0 ? -x : x;
+            float fi = flog2((uint32_t)i + 1), hl = flog2((uint32_t)(hv > 200000 ? 200000 : hv) + 1) * 0.2f, hn = x < 0 ? -hl : 0.0f, hp = x > 0 ? hl : 0.0f;
+            float za = la0 + lr->a[3] * fi + lr->a[4] * hn + lr->a[5] * hp + (kl ? lr->a[6] : 0.0f) + (m == cm ? lr->a[7] : 0.0f);
+            if (za + lr->amax < lr->ta) continue;
+            int s0 = SEE_GE(board, m, 0), fl = attacked(board, a, -side);
+            za += (s0 ? lr->a[10] : 0.0f) + (fl ? lr->a[11] : 0.0f) + (s0 && fl ? lr->a[12] : 0.0f);
+            if (za < lr->ta) continue;
+            lzb = lb0 + lr->b[3] * fi + lr->b[4] * hn + lr->b[5] * hp + (kl ? lr->b[6] : 0.0f) + (m == cm ? lr->b[7] : 0.0f)
+                + (s0 ? lr->b[10] : 0.0f) + (fl ? lr->b[11] : 0.0f) + (s0 && fl ? lr->b[12] : 0.0f);
+            if (lr->useb && !pvok) { pvv = -nn_eval_c(ply, -side, key ^ ZS, board) - alpha; pvok = 1; }   /* 쉼 기준 */
+            lpz = 1;
+        }
         /* 늦은 수 가지치기 · 헛수 가지치기 */
-        if (legal > 0 && !ispv && !chk && !weak && ply > 0 && cap == 0 && best > -MATE + 300
+        if (!lpz && legal > 0 && !ispv && !chk && !weak && ply > 0 && cap == 0 && best > -MATE + 300
             && m != KIL[ply][0] && m != KIL[ply][1]) {
 #if P_PHS
             if (npc <= 10 && depth >= 2) goto no_prune;           /* 종반: 얕은 끝 말고는 버리지 않음 */
@@ -1259,6 +1306,16 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         } else {
             acc_copy(ply);
         }
+        if (lpz) {   /* (B) 둔 뒤: 평가와 쉼 기준으로 다시 보고 버리거나, 얼마나 줄일지 정함 (평가는 기억표에 남아 아래 마디가 다시 씀) */
+            if (in_check(board, -side, ks)) lzb += lr->b[13];
+            if (lr->useb) {
+                int cs = -nn_eval_c(ply + 1, -side, nk, board) - alpha, g = cs - pvv;
+                lzb += lr->b[14] * fclip(cs, -300, 0) + lr->b[15] * fclip(cs, 0, 200) + lr->b[16] * fclip(g, -200, 0) + lr->b[17] * fclip(g, 0, 200);
+            }
+            if (lzb < lr->tb) { board[a] = pc; board[b] = 0; if (pc == side) ks[ki] = a; continue; }
+            int zi = (int)((lzb + 8.5f) * 2.0f); if (zi < 0) zi = 0; if (zi > 17) zi = 17;
+            lred = lr->r[zi]; if (lred > 0 && depth > 11) lred += (depth - 11) / 3;
+        }
         int quiet = cap == 0, sc, ext = m == ttm ? sext : 0;
         /* 적진 잡기 연장(2026-12-14, 우리 것): 차·포·마가 상대 진영 세 줄 안에서 잡으면 한 수 더 읽음
            — 포는 다리가 없으면 못 돌아오고, 깊이 들어가 잡은 말이 갇히는지 끝까지 확인. 켜기 = TV(20,1) */
@@ -1272,7 +1329,9 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext, -beta, -alpha, ply + 1, 1);
         } else {
             int red = 0;
-            if (depth >= 3 && legal >= 2 && quiet && !chk) {
+            if (lpz) {
+                red = lred > depth - 2 ? depth - 2 : lred; if (red < 0) red = 0;
+            } else if (depth >= 3 && legal >= 2 && quiet && !chk) {
                 red = (LMR[depth < 63 ? depth : 63][legal + 1 < 63 ? legal + 1 : 63] * TV(14, 100) + 50) / 100;
                 if (ispv) red -= 1;
                 if (m == KIL[ply][0] || m == KIL[ply][1]) red -= 1;
