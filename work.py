@@ -232,6 +232,73 @@ def cmd_match(o):
     print(f"A {sum(res)} / {2 * len(res)}", flush=True)
 
 
+VAL = {"r": 13, "c": 7, "n": 5, "b": 3, "a": 3, "p": 2, "k": 0}
+
+
+def vs_job(a):
+    """스톡피시와 한 판(PC 앱 '엔진 대결'과 같은 규칙: 300수 · 둘 다 쉼 → 남은 말 점수, 반복 3번 비김) → 수마다 점수 · 깊이 · 시간까지 적은 기보. 2026-12-25"""
+    spec, seed, us_cho, plies, sec = a; rng = random.Random(seed); start, first = opening(rng, plies)
+    us, fs = mk(spec, "a"), Fsf(); us.new_game(); fs.new_game(); us.e.search(*J.parse_fen(start)[:2], 0.05, threads=1); us.new_game()
+    board, side, _ = J.parse_fen(start); moves = []; seen = {}; hist = []; log = []; passes = 0; how = ""; win = None
+    mat = lambda w: sum(VAL[p.lower()] for p in board if p and p.isupper() == w) + (0 if w else 1.5)
+    try:
+        for m in first:
+            board = J.apply_move(board, *m); side = "b" if side == "w" else "w"; moves.append(J.move_str(*m)); log.append(None)
+        while True:
+            k = J.to_fen(board, side).split(" - ")[0]; seen[k] = seen.get(k, 0) + 1; hist.append((board, side))
+            if seen[k] >= 3:
+                win, how = (("w" if side == "w" else "b"), "장군 반복") if J.in_check(board, side == "w") else ("d", "반복"); break
+            legal = J.legal_moves(board, side)
+            if not legal: win, how = ("b" if side == "w" else "w"), "외통"; break
+            ev = [l[0] for l in log[-12:] if l]
+            if ev and abs(ev[-1]) >= 20000: win, how = ("w" if ev[-1] > 0 else "b"), "외통 보임"; break
+            if len(ev) >= 12 and (min(ev) >= 1500 or max(ev) <= -1500): win, how = ("w" if ev[-1] > 0 else "b"), "기권"; break
+            if passes >= 2 or len(moves) >= 300: win, how = ("w" if mat(True) > mat(False) else "b"), ("둘 다 쉼" if passes >= 2 else "300수"); break
+            t = time.perf_counter()
+            if (side == "w") == us_cho:
+                r = us.e.search(board, side, sec, threads=1, history=hist); mv, sc, dep = r["best"] or legal[0], r["score"], r["depth"]
+            else:
+                fs.send(f"position fen {start}" + (" moves " + " ".join(moves) if moves else "")); fs.send(f"go movetime {int(sec * 1000)}")
+                out = fs.until("bestmove"); sc = dep = 0
+                for l in reversed(out):
+                    w = l.split()
+                    if l.startswith("info") and "score" in w and "depth" in w:
+                        i = w.index("score"); n = int(w[i + 2]); dep = int(w[w.index("depth") + 1])
+                        sc = n if w[i + 1] == "cp" else (30000 - abs(n) if n > 0 else abs(n) - 30000); break
+                try: mv = J.parse_move(out[-1].split()[1])
+                except Exception: mv = None  # noqa
+                if mv not in legal: win, how = ("w" if mat(True) > mat(False) else "b"), "스톡피시가 끝났다고 봄 " + out[-1][:30]; break
+            log.append([sc if side == "w" else -sc, dep, round(time.perf_counter() - t, 2)])
+            passes = passes + 1 if mv[0] == mv[1] else 0
+            board = J.apply_move(board, *mv); side = "b" if side == "w" else "w"; moves.append(J.move_str(*mv))
+    finally:
+        fs.close()
+    return {"us": "w" if us_cho else "b", "win": win, "how": how, "start": start, "nf": len(first), "moves": moves, "log": log, "mat": [mat(True), mat(False)], "sec": sec, "seed": seed}
+
+
+def cmd_vs(o):
+    """work.py vs --a 우리엔진 --sec 1 --minutes 40 : 시간 안에 되는 만큼 스톡피시와 두고 기보를 vs_<씨앗>.json 에"""
+    t0 = time.time(); rng = random.Random(104729 * (o.seed + 1)); G = []; n = os.cpu_count() or 4
+    def jobs():
+        while time.time() - t0 < o.minutes * 60:
+            s, p = rng.randrange(1 << 30), rng.choice((0, 0, 1, 2))
+            yield o.a, s, True, p, o.sec
+            yield o.a, s, False, p, o.sec
+    it = jobs()
+    with Pool(n) as pool:
+        run = [pool.apply_async(vs_job, (j,)) for _, j in zip(range(n), it)]
+        while run:
+            time.sleep(0.5)
+            for r in [r for r in run if r.ready()]:
+                run.remove(r)
+                try: G.append(r.get())
+                except Exception as e: G.append({"err": repr(e)[:300]})  # noqa
+                json.dump(G, open(os.path.join(o.out, f"vs_{o.seed}.json"), "w"))
+                j = next(it, None)
+                if j: run.append(pool.apply_async(vs_job, (j,)))
+    print("판", len(G), "오류", sum("err" in g for g in G), flush=True)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--lp", type=int, default=0); ap.add_argument("--size", default=""); ap.add_argument("--tsec", type=float, default=0)   # 배운 표 조율: 손잡이만 / 빌드 이름표 / 한 수 시간
@@ -242,4 +309,4 @@ if __name__ == "__main__":
     ap.add_argument("--pairs", type=int, default=16); ap.add_argument("--sec", type=float, default=0.0)
     ap.add_argument("--net", default="")
     o = ap.parse_args(); os.makedirs(o.out, exist_ok=True)
-    {"spsa": cmd_spsa, "match": cmd_match}[o.mode](o)
+    {"spsa": cmd_spsa, "match": cmd_match, "vs": cmd_vs}[o.mode](o)
