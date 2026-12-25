@@ -16,7 +16,7 @@ env:
   SHARDS: ${{ inputs.shards || (github.event.schedule == '5 15 * * *' && '6' || '12') }}
   HOURS: ${{ inputs.hours || '5.5' }}
   NODES: ${{ inputs.nodes || '20000' }}
-  OURS_NET: k5a.bin
+  OURS_NET: k8w192.bin   # 2026-12-25 k5a → 192 (엔진 옵션·숫자도 대국에서 이긴 것과 같게)
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -41,14 +41,14 @@ jobs:
           cp fs/src/stockfish fsf && nproc
       - name: 우리 엔진 빌드
         if: env.OURS == 'yes'
-        run: gcc -O3 -march=native -shared -fPIC -o libjg.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNT_MAX=16 && pip install numpy
+        run: gcc -O3 -march=native -shared -fPIC -o libjg.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=192 -DNN_HEADS=8 -DNN_MODE=1 -DNT_MAX=16 -DP_LMRH=1 && pip install numpy
       - name: 국면 만들기
         run: |
           mkdir -p out && echo janggi-9991472750de > out/teacher.txt
           cp nets/janggi-9991472750de.nnue gen/
           SEED=$(( (GITHUB_RUN_ID % 1000000) * 100 + ${{ matrix.k }} ))
           echo "씨앗 $SEED"
-          cd gen && python gen_local.py --fsf ../fsf --out ../out --hours ${{ env.HOURS }} --workers $(nproc) --nodes ${{ env.NODES }} --seed $SEED --evalfile janggi-9991472750de.nnue $( [ '${{ env.OURS }}' = 'yes' ] && echo --ours ../libjg.so --ours_net ../nets/${{ env.OURS_NET }} --ours_theta ../x_seesf.json ) || true
+          cd gen && python gen_local.py --fsf ../fsf --out ../out --hours ${{ env.HOURS }} --workers $(nproc) --nodes ${{ env.NODES }} --seed $SEED --evalfile janggi-9991472750de.nnue $( [ '${{ env.OURS }}' = 'yes' ] && echo --ours ../libjg.so --ours_net ../nets/${{ env.OURS_NET }} --ours_theta ../x_b1e.json ) || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "gen-${{ matrix.k }}", path: out, retention-days: 30}
