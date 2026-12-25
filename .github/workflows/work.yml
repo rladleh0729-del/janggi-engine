@@ -30,6 +30,8 @@ jobs:
         # 큰 신경망(L1 256)용 엔진도 같이 빌드
       - run: gcc -O3 -march=native -shared -fPIC -o libjgb8.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNN_HEADS=8 -DNN_MODE=1 -DNT_MAX=16
       - run: gcc -O3 -march=native -shared -fPIC -o libjgb8lmrh.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNN_HEADS=8 -DNN_MODE=1 -DNT_MAX=16 -DP_LMRH=1   # 가지치기 후보 2026-12-20
+      - run: gcc -O3 -march=native -shared -fPIC -o libjgb8lmrh192.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=192 -DNN_HEADS=8 -DNN_MODE=1 -DNT_MAX=16 -DP_LMRH=1   # 넓은 신경망 2026-12-25
+      - run: gcc -O3 -march=native -shared -fPIC -o libjgb8lmrh256.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=256 -DNN_HEADS=8 -DNN_MODE=1 -DNT_MAX=16 -DP_LMRH=1   # 넓은 신경망 2026-12-25
       - run: gcc -O3 -march=native -shared -fPIC -o libjgb8lmrht17.so engine/jgnative.c -lpthread -lm -DTUNABLE -DF_QTT=1 -DF_ASP=1 -DF_IIR=1 -DF_HM=1 -DF_CM=1 -DF_SEE=1 -DF_CONT=1 -DF_SING=1 -DP_PC=1 -DP_RFP=1 -DP_HP=1 -DP_RAZ=1 -DNN_L1=128 -DNN_HEADS=8 -DNN_MODE=1 -DNT_MAX=16 -DP_LMRH=1 -DTT_BITS=17   # 작은 기억표(사이트에서 기억표가 붐비는 정도 흉내) 2026-12-22
       - name: 스톡피시 빌드
         if: inputs.fsf == 'yes'
