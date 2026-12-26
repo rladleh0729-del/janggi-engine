@@ -17,7 +17,7 @@ int TUNE[64], TUNE_SET[64];
 #define TV(i, d) (TUNE_SET[i] ? TUNE[i] : (d))
 #else
 #ifdef TUNED   /* 2026-12-14 GitHub SPSA 4만 쌍 조율값(theta_avg) — 최신 FSF 상대 8.3%→10.3% */
-static const int TUNED_V[64] = {64, 99, 8, 301, 152, 3, 4, 211, 3, 114, 31, 3, 118, 139, 99, 18, 5, 3, 0, 100, 0, 6, 100, 0, 0, 1, 8000, 1, 0, 0, 0, 0};
+static const int TUNED_V[64] = {64, 99, 8, 301, 152, 3, 4, 211, 3, 114, 31, 3, 118, 139, 99, 18, 5, 3, 0, 100, 0, 6, 100, 0, 0, 1, 8000, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0};
 #define TV(i, d) (TUNED_V[i])
 #else
 #define TV(i, d) (d)
@@ -47,6 +47,8 @@ struct TS {
     uint64_t PATH_[MAXPLY + 2];
     int KIL_[MAXPLY][2];
     int64_t HIS_[90][90];
+    int64_t HS2_[2][90][90];  /* TV28: 초·한 따로 쌓는 기록표 */
+    int PREVC_[MAXPLY + 2];   /* 칸마다 둔 수가 잡기였나(TV31) */
     int64_t CNT_[8];          /* cnt: 0 판 수, 1 멈춤, 2 판 수 한도, 3 맨 앞 최선 수, 4 그 점수 */
     double DEADLINE_;         /* 0 이면 시간 제한 없음 */
     int CK_[MAXPLY + 2];
@@ -77,6 +79,8 @@ static int DONE_GEN = 0;      /* 같이 씀: 본 일꾼이 끝낸 판 번호 */
 #define PATH (T->PATH_)
 #define KIL (T->KIL_)
 #define HIS (T->HIS_)
+#define HS2 (T->HS2_)
+#define PREVC (T->PREVC_)
 #define CNT (T->CNT_)
 #define DEADLINE (T->DEADLINE_)
 #define ACC (T->ACC_)
@@ -953,6 +957,25 @@ static const int LMR[64][64] = {
 int DBGH[2][10];
 int dbg(int i) { return DBGH[i / 10][i % 10]; }
 #endif
+#if F_CONT
+/* 묶음 2(2026-12-26): 수 순서 기록을 더 자주·더 자세히. 켜기 = TV28 초·한 따로, TV29 4수 전 이어진 기록, TV31 모두 실패하면 앞 수 칭찬,
+ * TV32 기억표로 끊길 때도 배움, TV34 줄여 읽은 뒤 다시 읽은 결과로 배움, TV35 배우는 양을 깊이에 곧게, TV36 이 깊이부터 기억 수 없으면 얕게 먼저 읽기 */
+static inline int hbonus(int depth) {
+    int b = TV(35, 0) ? TV(35, 0) * depth : depth * depth * 16;
+    return b < 1600 ? b : 1600;
+}
+static inline int16_t *contp(int ply, int k) {
+    return (ply >= k && PREVP[ply - k] != 0) ? CONTH[(PREVP[ply - k] + 7) * 90 + PREVM[ply - k] % 90] : 0;
+}
+/* ply 에서 side 가 둔(둘) 조용한 수 (pc, a→b) 에 점수 주기 */
+static void hlearn(int ply, int side, int pc, int a, int b, int bonus, int main_too) {
+    int k = (pc + 7) * 90 + b;
+    if (main_too) hgrav64(TV(28, 0) ? &HS2[side == 1 ? 0 : 1][a][b] : &HIS[a][b], bonus);
+    int16_t *c = contp(ply, 1); if (c) hgrav16(&c[k], bonus);
+    c = contp(ply, 2); if (c) hgrav16(&c[k], bonus);
+    if (TV(29, 0)) { c = contp(ply, 4); if (c) hgrav16(&c[k], bonus); }
+}
+#endif
 static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int depth, int alpha, int beta,
                    int ply, int can_null) {
     if (tick()) return 0;
@@ -985,7 +1008,13 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         if (tsc > MATE - 300) tsc -= ply;
         else if (tsc < -MATE + 300) tsc += ply;
         if (ply > 0 && !excl && tdep >= depth) {
-            if (tf == 0 || (tf == 1 && tsc >= beta) || (tf == 2 && tsc <= alpha)) return tsc;
+            if (tf == 0 || (tf == 1 && tsc >= beta) || (tf == 2 && tsc <= alpha)) {
+#if F_CONT
+                if (TV(32, 0) && ttm >= 0 && tsc >= beta && ttm / 90 != ttm % 90 && board[ttm % 90] == 0 && board[ttm / 90] * side > 0)
+                    hlearn(ply, side, board[ttm / 90], ttm / 90, ttm % 90, hbonus(depth) / 2, 1);
+#endif
+                return tsc;
+            }
         }
     }
     (void)tf; (void)tsc;
@@ -993,6 +1022,13 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     /* 기억표 수가 없는 깊은 마디는 한 수 덜 읽음(다음 번엔 기억표 수가 생김) */
     if (ttm < 0 && depth >= 4 && !excl) depth--;
 #endif
+    if (TV(36, 0) && ttm < 0 && depth >= TV(36, 0) && !excl && !chk && ply > 0) {   /* 기억 수가 없는 깊은 마디: 얕게 먼저 읽어 첫 수를 정함 */
+        negamax(board, ks, side, key, ev, depth / 2, beta - 1, beta, ply, 0);
+        if (CNT[1]) return 0;
+        CUTN[ply] = cutn; CK[ply] = chk;
+        uint64_t i2 = tt_slot(key), d2 = TD[i2];
+        if ((TK[i2] ^ d2) == key) { ttm = (int)(d2 & 8191); if (ttm == 8191) ttm = -1; }
+    }
     int ispv = beta - alpha > 1;
     int sev = 0, evl = 0, improving = 0, weak = 0, kmild = 0;   /* evl: 기억 점수로 고친 평가(TV40), 가지치기 판단에만 */
       /* weak: 국면별로 가지치기를 약하게 할 마디 */
@@ -1072,7 +1108,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             uint64_t nk = key ^ ZS ^ Z[pc + 7][a] ^ Z[pc + 7][b] ^ Z[cap + 7][b];
             int nev = ev - pv(pc, a) + pv(pc, b) - pv(cap, b);
             acc_move(ply, board, ks, pc, a, b, cap);
-            PREVP[ply] = pc; PREVM[ply] = m;
+            PREVP[ply] = pc; PREVM[ply] = m; PREVC[ply] = 1;
             int v = -qsearch(board, ks, -side, nk, nev, -pb, -pb + 1, ply + 1);
             CUTN[ply + 1] = !cutn;
             if (v >= pb && !CNT[1]) v = -negamax(board, ks, -side, nk, nev, depth - 4, -pb, -pb + 1, ply + 1, 1);
@@ -1108,6 +1144,10 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
     int16_t *c1p = (ply > 0 && PREVP[ply - 1] != 0) ? CONTH[(PREVP[ply - 1] + 7) * 90 + PREVM[ply - 1] % 90] : 0;
     int16_t *c2p = (ply > 1 && PREVP[ply - 2] != 0) ? CONTH[(PREVP[ply - 2] + 7) * 90 + PREVM[ply - 2] % 90] : 0;
 #endif
+    int64_t (*H)[90] = TV(28, 0) ? HS2[side == 1 ? 0 : 1] : HIS;
+#if F_CONT
+    int16_t *c4p = TV(29, 0) ? contp(ply, 4) : 0;
+#endif
     int cm = -1;
 #if F_CM
     if (ply > 0 && PREVP[ply - 1] != 0) cm = CMV[PREVP[ply - 1] + 7][PREVM[ply - 1] % 90];
@@ -1125,11 +1165,12 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
         else if (m == KIL[ply][1]) ms[i] = 1800000;
         else if (m == cm) ms[i] = 1750000;
         else {
-            int64_t h = HIS[a][b];
+            int64_t h = H[a][b];
 #if F_CONT
             int ck = (board[a] + 7) * 90 + b;
             if (c1p) h += c1p[ck];
             if (c2p) h += c2p[ck];
+            if (c4p) h += c4p[ck] / 2;
 #endif
             ms[i] = (int32_t)(h < 1700000 ? (h > -1700000 ? h : -1700000) : 1700000);
         }
@@ -1232,7 +1273,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             int ap = pc < 0 ? -pc : pc, row = b / 9;
             if ((ap == 4 || ap == 5 || ap == 6) && (side == 1 ? row >= 7 : row <= 2)) ext = 1;
         }
-        PREVP[ply] = a != b ? pc : 0; PREVM[ply] = m;
+        PREVP[ply] = a != b ? pc : 0; PREVM[ply] = m; PREVC[ply] = cap != 0;
         if (legal == 0) {
             CUTN[ply + 1] = ispv ? 0 : !cutn;
             sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext, -beta, -alpha, ply + 1, 1);
@@ -1264,6 +1305,9 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
             if (sc > alpha && red > 0 && !CNT[1]) {
                 CUTN[ply + 1] = !cutn;
                 sc = -negamax(board, ks, -side, nk, nev, depth - 1 + ext, -alpha - 1, -alpha, ply + 1, 1);
+#if F_CONT
+                if (TV(34, 0) && a != b && !CNT[1]) hlearn(ply, side, pc, a, b, sc > alpha ? hbonus(depth) / 2 : -hbonus(depth) / 2, 0);
+#endif
             }
             if (sc > alpha && sc < beta && !CNT[1]) {
                 CUTN[ply + 1] = 0;
@@ -1285,16 +1329,18 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
                 if (alpha >= beta) {
                     if (quiet) {
                         if (KIL[ply][0] != m) { KIL[ply][1] = KIL[ply][0]; KIL[ply][0] = m; }
-                        if (TV(25, 0)) hgrav64(&HIS[a][b], depth * depth * 16 < 1600 ? depth * depth * 16 : 1600); else HIS[a][b] += depth * depth;
+                        if (TV(25, 0)) hgrav64(&H[a][b], hbonus(depth)); else H[a][b] += depth * depth;
 #if F_CONT
                         {
-                            int cb = depth * depth * 16 < 1600 ? depth * depth * 16 : 1600;
+                            int cb = hbonus(depth);
+                            if (c4p) hgrav16(&c4p[(pc + 7) * 90 + b], cb);
                             if (c1p) hgrav16(&c1p[(pc + 7) * 90 + b], cb);
                             if (c2p) hgrav16(&c2p[(pc + 7) * 90 + b], cb);
                             for (int k = 0; k < nq; k++) {
                                 int qa = tq[k] / 90, qb = tq[k] % 90, qk = (board[qa] + 7) * 90 + qb;
                                 if (c1p) hgrav16(&c1p[qk], -cb);
                                 if (c2p) hgrav16(&c2p[qk], -cb);
+                                if (c4p) hgrav16(&c4p[qk], -cb);
                             }
                         }
 #endif
@@ -1303,7 +1349,7 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #endif
 #if F_HM
                         /* 먼저 읽고도 못 막은 조용한 수는 깎음 */
-                        for (int k = 0; k < nq; k++) { if (TV(25, 0)) hgrav64(&HIS[tq[k] / 90][tq[k] % 90], -(depth * depth * 16 < 1600 ? depth * depth * 16 : 1600)); else HIS[tq[k] / 90][tq[k] % 90] -= depth * depth; }
+                        for (int k = 0; k < nq; k++) { if (TV(25, 0)) hgrav64(&H[tq[k] / 90][tq[k] % 90], -hbonus(depth)); else H[tq[k] / 90][tq[k] % 90] -= depth * depth; }
 #endif
                     }
 #if F_CAPH
@@ -1328,6 +1374,11 @@ static int negamax(int8_t *board, int *ks, int side, uint64_t key, int ev, int d
 #endif
     }
     if (legal == 0) return excl ? alpha : -MATE + ply;
+#if F_CONT
+    /* 모든 수가 실패 = 상대의 앞 수가 좋았다: 조용한 수였으면 칭찬 */
+    if (TV(31, 0) && best <= old_alpha && !excl && ply > 0 && PREVP[ply - 1] != 0 && !PREVC[ply - 1])
+        hlearn(ply - 1, -side, PREVP[ply - 1], PREVM[ply - 1] / 90, PREVM[ply - 1] % 90, hbonus(depth) / 2, 1);
+#endif
     if (excl) return best;
 #if F_CORR
     if (cidx >= 0 && iabs(best) < MATE - 300 && (bestm < 0 || board[bestm % 90] == 0)
@@ -1383,6 +1434,7 @@ void jg_clear(void) {
     memset(TK, 0, sizeof TK);
     memset(TD, 0, sizeof TD);
     memset(HIS, 0, sizeof HIS);
+    memset(HS2, 0, sizeof HS2);
     memset(ECK, 0, sizeof ECK);
     memset(CMV, 0, sizeof CMV);
     memset(CAPH, 0, sizeof CAPH);
@@ -1407,7 +1459,7 @@ void jg_search(const int8_t *board, int side, int ms, int nodes, const int32_t *
     for (int i = 0; i < MAXPLY; i++) KIL[i][0] = KIL[i][1] = -1;
     CUTN[0] = 0;
     for (int a = 0; a < 90; a++)
-        for (int b = 0; b < 90; b++) HIS[a][b] /= 8;
+        for (int b = 0; b < 90; b++) { HIS[a][b] /= 8; HS2[0][a][b] /= 8; HS2[1][a][b] /= 8; }
     int8_t b[90];
     int ks[2];
     memcpy(b, B0, 90);
