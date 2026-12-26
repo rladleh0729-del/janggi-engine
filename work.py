@@ -237,7 +237,7 @@ VAL = {"r": 13, "c": 7, "n": 5, "b": 3, "a": 3, "p": 2, "k": 0}
 
 def vs_job(a):
     """스톡피시와 한 판(PC 앱 '엔진 대결'과 같은 규칙: 300수 · 둘 다 쉼 → 남은 말 점수, 반복 3번 비김) → 수마다 점수 · 깊이 · 시간까지 적은 기보. 2026-12-25"""
-    spec, seed, us_cho, plies, sec = a; rng = random.Random(seed); start, first = opening(rng, plies)
+    spec, seed, us_cho, plies, sec, usec = a; rng = random.Random(seed); start, first = opening(rng, plies)
     us, fs = mk(spec, "a"), Fsf(); us.new_game(); fs.new_game(); us.e.search(*J.parse_fen(start)[:2], 0.05, threads=1); us.new_game()
     board, side, _ = J.parse_fen(start); moves = []; seen = {}; hist = []; log = []; passes = 0; how = ""; win = None
     mat = lambda w: sum(VAL[p.lower()] for p in board if p and p.isupper() == w) + (0 if w else 1.5)
@@ -256,7 +256,7 @@ def vs_job(a):
             if passes >= 2 or len(moves) >= 300: win, how = ("w" if mat(True) > mat(False) else "b"), ("둘 다 쉼" if passes >= 2 else "300수"); break
             t = time.perf_counter()
             if (side == "w") == us_cho:
-                r = us.e.search(board, side, sec, threads=1, history=hist); mv, sc, dep = r["best"] or legal[0], r["score"], r["depth"]
+                r = us.e.search(board, side, usec, threads=1, history=hist); mv, sc, dep = r["best"] or legal[0], r["score"], r["depth"]
             else:
                 fs.send(f"position fen {start}" + (" moves " + " ".join(moves) if moves else "")); fs.send(f"go movetime {int(sec * 1000)}")
                 out = fs.until("bestmove"); sc = dep = 0
@@ -273,7 +273,7 @@ def vs_job(a):
             board = J.apply_move(board, *mv); side = "b" if side == "w" else "w"; moves.append(J.move_str(*mv))
     finally:
         fs.close()
-    return {"us": "w" if us_cho else "b", "win": win, "how": how, "start": start, "nf": len(first), "moves": moves, "log": log, "mat": [mat(True), mat(False)], "sec": sec, "seed": seed}
+    return {"us": "w" if us_cho else "b", "win": win, "how": how, "start": start, "nf": len(first), "moves": moves, "log": log, "mat": [mat(True), mat(False)], "sec": sec, "usec": usec, "seed": seed}
 
 
 def cmd_vs(o):
@@ -282,8 +282,8 @@ def cmd_vs(o):
     def jobs():
         while time.time() - t0 < o.minutes * 60:
             s, p = rng.randrange(1 << 30), rng.choice((0, 0, 1, 2))
-            yield o.a, s, True, p, o.sec
-            yield o.a, s, False, p, o.sec
+            yield o.a, s, True, p, o.sec, o.tsec or o.sec
+            yield o.a, s, False, p, o.sec, o.tsec or o.sec
     it = jobs()
     with Pool(n) as pool:
         run = [pool.apply_async(vs_job, (j,)) for _, j in zip(range(n), it)]
@@ -299,6 +299,46 @@ def cmd_vs(o):
     print("판", len(G), "오류", sum("err" in g for g in G), flush=True)
 
 
+def probe_job(a):
+    """중반 한 장면: 선생님이 깊게 채점한 값과 우리 · 스톡피시가 노드별로 고른 수의 손해, 바로 본 점수(신경망)를 잰다. 2026-12-26"""
+    spec, (fen, played, ply, fs1, us1), deep = a; b, side, _ = J.parse_fen(fen); us, fs = mk(spec, "a"), Fsf(); val = {}
+    def go(f, n, new=True):
+        if new: fs.new_game()
+        fs.send(f"position fen {f}"); fs.send(f"go nodes {n}"); out = fs.until("bestmove"); sc = d = 0
+        for l in reversed(out):
+            w = l.split()
+            if l.startswith("info") and "score" in w and "depth" in w:
+                i = w.index("score"); k = int(w[i + 2]); d = int(w[w.index("depth") + 1]); sc = k if w[i + 1] == "cp" else (30000 - abs(k) if k > 0 else abs(k) - 30000); break
+        return out[-1].split()[1], sc, d
+    def child(m):
+        if m not in val: val[m] = -go(J.to_fen(J.apply_move(b, *J.parse_move(m)), "b" if side == "w" else "w"), deep)[1]
+        return val[m]
+    try:
+        fs.send(f"position fen {fen}"); fs.send("eval"); fs.send("isready"); ev = [l for l in fs.until("readyok") if l.startswith("NNUE evaluation") and "side)" in l]
+        r = {"fen": fen, "ply": ply, "played": played, "fs1": fs1, "us1": us1, "se": us.e.static_eval(b, side), "fe": (float(ev[0].split()[2]) * (1 if side == "w" else -1)) if ev else None}
+        r["top"] = go(fen, deep); child(r["top"][0]); child(played)
+        for n in (40000, 150000, 600000, 2400000):
+            us.new_game(); us.e.d.jn_hist_clear(); q = us.e.search(b, side, 1.0, nodes=n, threads=1); m = J.move_str(*q["best"]); r[f"u{n // 1000}"] = [m, q["score"], q["depth"]]; child(m)
+        for n in (20000, 75000, 300000):
+            m, sc, d = go(fen, n); r[f"f{n // 1000}"] = [m, sc, d]; child(m)
+        r["val"] = val
+        for m in list(val)[:6]:                 # 그 수 뒤의 판을 우리 신경망이 바로 본 점수(우리 쪽 기준)
+            r.setdefault("cse", {})[m] = -us.e.static_eval(J.apply_move(b, *J.parse_move(m)), "b" if side == "w" else "w")
+        return r
+    finally:
+        fs.close()
+
+
+def cmd_probe(o):
+    """work.py probe --a 우리엔진 --init 장면.json --nodes 1000000 --pairs 대수(전체 기계 수)"""
+    P = json.load(open(o.init))[o.seed::o.pairs]; t0 = time.time(); G = []
+    with Pool(os.cpu_count() or 4) as pool:
+        for r in pool.imap_unordered(probe_job, [(o.a, p, o.nodes) for p in P]):
+            G.append(r); json.dump(G, open(os.path.join(o.out, f"probe_{o.seed}.json"), "w"))
+            if time.time() - t0 > o.minutes * 60: pool.terminate(); break
+    print("장면", len(G), flush=True)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--lp", type=int, default=0); ap.add_argument("--size", default=""); ap.add_argument("--tsec", type=float, default=0)   # 배운 표 조율: 손잡이만 / 빌드 이름표 / 한 수 시간
@@ -309,4 +349,4 @@ if __name__ == "__main__":
     ap.add_argument("--pairs", type=int, default=16); ap.add_argument("--sec", type=float, default=0.0)
     ap.add_argument("--net", default="")
     o = ap.parse_args(); os.makedirs(o.out, exist_ok=True)
-    {"spsa": cmd_spsa, "match": cmd_match, "vs": cmd_vs}[o.mode](o)
+    {"spsa": cmd_spsa, "match": cmd_match, "vs": cmd_vs, "probe": cmd_probe}[o.mode](o)
