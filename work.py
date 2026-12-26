@@ -48,7 +48,7 @@ class Ours:
         if key not in _E:
             p = os.path.join(tempfile.gettempdir(), f"jg_{key}_{os.getpid()}" + os.path.splitext(LIB)[1]); shutil.copy(lib, p)   # 따로 읽어 전역(치환표·숫자) 안 섞이게
             _E[key] = cjang.Engine(threads=1, nn_path=net, dll_path=p)
-        self.e = _E[key]
+        self.e = _E[key]; self.th = list(theta)
         for i, v in enumerate(theta):
             self.e.d.jn_tune(i, int(v))
 
@@ -339,6 +339,36 @@ def cmd_probe(o):
     print("장면", len(G), flush=True)
 
 
+def abl_job(a):
+    """중반 한 장면을 설정(가지치기 값)마다 같은 노드로 풀고, 고른 수들을 선생님이 깊게 채점. 2026-12-26"""
+    spec, (fen, ply), var, nodes, deep = a; b, side, _ = J.parse_fen(fen); us, fs = mk(spec, "a"), Fsf(); mv, val = {}, {}; base = list(us.th)
+    try:
+        for nm, ch in list(var.items()) + [("그대로 x2", None)]:
+            for i in range(64): us.e.d.jn_tune(i, int((ch or {}).get(str(i), base[i] if i < len(base) else 0)))
+            us.new_game(); us.e.d.jn_clear(); us.e.d.jn_hist_clear(); q = us.e.search(b, side, 1.0, nodes=nodes * (2 if ch is None else 1), threads=1); mv[nm] = [J.move_str(*q["best"]), q["score"], q["depth"]]
+        for m in {x[0] for x in mv.values()}:
+            fs.new_game(); fs.send("position fen " + J.to_fen(J.apply_move(b, *J.parse_move(m)), "b" if side == "w" else "w")); fs.send(f"go nodes {deep}"); sc = 0
+            for l in reversed(fs.until("bestmove")):
+                w = l.split()
+                if l.startswith("info") and "score" in w: i = w.index("score"); k = int(w[i + 2]); sc = k if w[i + 1] == "cp" else (30000 - abs(k) if k > 0 else abs(k) - 30000); break
+            val[m] = -sc
+        return {"fen": fen, "ply": ply, "mv": mv, "val": val}
+    finally:
+        for i in range(64): us.e.d.jn_tune(i, int(base[i] if i < len(base) else 0))
+        fs.close()
+
+
+def cmd_abl(o):
+    """work.py abl --a 우리엔진 --init 장면.json --nodes 400000 --pairs 전체 기계 수"""
+    D = json.load(open(o.init, encoding="utf-8")); t0 = time.time(); G = []
+    with Pool(os.cpu_count() or 4) as pool:
+        for r in pool.imap_unordered(abl_job, [(o.a, p, D["var"], o.nodes, 600000) for p in D["pos"][o.seed::o.pairs]]):
+            G.append(r)
+            if len(G) % 20 == 0: json.dump(G, open(os.path.join(o.out, f"abl_{o.seed}.json"), "w"))
+            if time.time() - t0 > o.minutes * 60: pool.terminate(); break
+    json.dump(G, open(os.path.join(o.out, f"abl_{o.seed}.json"), "w")); print("장면", len(G), flush=True)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--lp", type=int, default=0); ap.add_argument("--size", default=""); ap.add_argument("--tsec", type=float, default=0)   # 배운 표 조율: 손잡이만 / 빌드 이름표 / 한 수 시간
@@ -349,4 +379,4 @@ if __name__ == "__main__":
     ap.add_argument("--pairs", type=int, default=16); ap.add_argument("--sec", type=float, default=0.0)
     ap.add_argument("--net", default="")
     o = ap.parse_args(); os.makedirs(o.out, exist_ok=True)
-    {"spsa": cmd_spsa, "match": cmd_match, "vs": cmd_vs, "probe": cmd_probe}[o.mode](o)
+    {"spsa": cmd_spsa, "match": cmd_match, "vs": cmd_vs, "probe": cmd_probe, "abl": cmd_abl}[o.mode](o)
