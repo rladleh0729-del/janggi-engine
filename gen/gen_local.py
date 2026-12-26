@@ -144,6 +144,7 @@ def worker(w, a, deadline):
         rows, last, mate_left = [], None, None
         mine = rng.choice(("w", "b", "wb")) if ours else ""   # 우리 엔진이 둘 쪽: 초·한·양쪽
         hist = []
+        rp = set(rng.sample(range(8), rng.choice((2, 2, 3)))) if ours else ()   # 2026-12-26: 처음 8수 중 2~3수는 꼭 무작위(확률로만 하면 6판 중 1판이 똑같은 판이 됨)
         if ours:
             ours.new_game()
         for ply in range(250):
@@ -160,7 +161,7 @@ def worker(w, a, deadline):
             if bm not in legal:
                 break
             cp = parse_score(out)
-            rnd = rng.random() < ((0.3 if ply < 10 else 0.05) if not ours else (0.2 if ply < 8 else 0.0))
+            rnd = ply in rp if ours else rng.random() < (0.3 if ply < 10 else 0.05)
             last = rng.choice(legal) if rnd else bm
             if ours:
                 b_, s_, _ = ours.J.parse_fen(fen)
