@@ -16,7 +16,7 @@ env:
   SHARDS: ${{ inputs.shards || (github.event.schedule == '5 15 * * *' && '6' || '12') }}
   HOURS: ${{ inputs.hours || '5.5' }}
   NODES: ${{ inputs.nodes || '20000' }}
-  OURS_NET: k8w192.bin   # 2026-12-25 k5a → 192 (엔진 옵션·숫자도 대국에서 이긴 것과 같게)
+  OURS_NET: k9w192.bin   # 2026-12-25 k5a → 192 (엔진 옵션·숫자도 대국에서 이긴 것과 같게)
 jobs:
   plan:
     runs-on: ubuntu-latest
